@@ -195,7 +195,8 @@ def demote(text: str, flagged: list[tuple[int, str, str]]) -> str:
         if i in why:
             out.append(f"// UNVERIFIED [{why[i]} is not in the workbook, the verified output or your facts]: {line.strip()}")
             if i in level_lines:
-                out.append(f"{re.match(r'\s*', line).group(0)}/* NEEDS REVIEW: output pin - add output-high or output-low per "
+                indent = re.match(r"\s*", line).group(0)
+                out.append(f"{indent}/* NEEDS REVIEW: output pin - add output-high or output-low per "
                            f"hardware design (level is not derivable from Excel) */")
         else:
             out.append(line)
