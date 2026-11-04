@@ -81,13 +81,14 @@ def _cache_path(excel_path):
     so editing either the workbook or the parser can never serve stale data."""
     app_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "app")
     sig = [os.path.abspath(excel_path), str(os.path.getsize(excel_path)), str(os.stat(excel_path).st_mtime_ns)]
-    for rel in _CACHE_DEPS:
+    for rel in (() if getattr(sys, "frozen", False) else _CACHE_DEPS):
         f = os.path.join(app_dir, rel)
         sig.append(f"{rel}:{os.path.getsize(f)}:{os.stat(f).st_mtime_ns}")
-    me = os.path.abspath(__file__)
+    me = sys.executable if getattr(sys, "frozen", False) else os.path.abspath(__file__)
     sig.append(f"tool:{os.path.getsize(me)}:{os.stat(me).st_mtime_ns}")
     key = hashlib.sha1("|".join(sig).encode()).hexdigest()[:20]
-    d = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".cache")
+    from app.runtime_paths import cache_dir
+    d = str(cache_dir())
     return os.path.join(d, key + ".pkl")
 
 

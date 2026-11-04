@@ -10,6 +10,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import PlainTextResponse, Response
 
 from app import dts_style
+from app.runtime_paths import data_dir
 from app.models import (
     WorkbookAnalysis, ProjectSummary,
     ChatQueryRequest, ChatQueryResponse, GenerateDtsRequest, GenerateDtsResponse,
@@ -44,7 +45,8 @@ if _TOOL_DIR not in _sys.path:
     _sys.path.insert(0, _TOOL_DIR)
 import eth_dts_tool as _eth_tool          # Ethernet counterpart of the USB engine
 import spi_dts_tool as _spi_tool
-import generic_dts_tool as _generic_tool      # opt-in non-Qualcomm preview
+import generic_dts_tool as _generic_tool
+import gpio_dts_tool as _gpio_tool      # opt-in non-Qualcomm preview
 import uart_dts_tool as _uart_tool        # UART counterpart
 import i2c_dts_tool as _i2c_tool          # I2C counterpart
 import combined_dts_tool as _combined_tool   # USB + Ethernet + SPI merged
@@ -56,7 +58,7 @@ app = FastAPI(title="PinMux -> Device Tree Platform")
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],  # tighten before any real deployment
+    allow_origins=[o.strip() for o in os.environ.get("DEVTREE_CORS_ORIGINS", "*").split(",") if o.strip()] or ["*"],  # hosting: set DEVTREE_CORS_ORIGINS=https://your.host
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -121,7 +123,7 @@ async def upload_workbook(file: UploadFile = File(...)):
     # Keep the original bytes on disk for this session's lifetime (moved, not
     # copied, from the temp upload) - the USB tool bridge endpoints re-read
     # the real workbook by this path rather than asking for a second upload.
-    uploads_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "data", "uploads")
+    uploads_dir = str(data_dir() / "uploads")
     os.makedirs(uploads_dir, exist_ok=True)
     excel_path = os.path.join(uploads_dir, f"{parsed.workbook_id}{suffix}")
     shutil.move(tmp_path, excel_path)
@@ -1011,6 +1013,34 @@ async def generic_tool_generate(
         raise HTTPException(400, str(e))
 
 
+@app.post("/api/workbook/{workbook_id}/gpio-tool/generate")
+async def gpio_tool_generate(
+    workbook_id: str,
+    project: str = Form(...),
+    include_pins: list[str] = Form(default_factory=list),
+    exclude_pins: list[str] = Form(default_factory=list),
+    ai_roles: bool = Form(False),
+    kernel: str = Form(""),
+):
+    """GPIO control pin states (reset / interrupt / enable / status lines) from the workbook already uploaded for this session."""
+    session = require(workbook_id)
+    if not session.excel_path:
+        raise HTTPException(409, "This workbook session has no stored file (uploaded before this feature existed) - upload it again.")
+    d = _usb_temp_dir()
+    try:
+        ns = _UsbNS(excel=session.excel_path, project=project, list_projects=False, include_pin=include_pins, exclude_pin=exclude_pins,
+                    ai_roles=ai_roles, kernel=(kernel.strip() or None), out_dir=os.path.join(d, "files"))
+        res = _gpio_tool.run(ns)
+        return {"overview": res.overview, "pins": res.pins, "left_out": res.left_out, "items": res.items, "files": res.files,
+                "bundle_notes": res.bundle_notes, "verification": res.verification, "validation_problems": res.validation_problems,
+                "dtc_result": res.dtc_result, "report_text": res.report_text, "ai_roles": res.ai_roles, "ai_ledger": res.ai_ledger, "soc": res.soc,
+                "bundle_zip_b64": (base64.b64encode(dts_style.zip_bytes(res.files)).decode("ascii") if res.files else None)}
+    except SystemExit as e:
+        raise HTTPException(400, str(e))
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
 @app.get("/api/uart-tool/families")
 def uart_tool_families():
     from app import uart_generator
@@ -1162,3 +1192,10 @@ async def usb_tool_verify(
         raise HTTPException(400, str(e))
     finally:
         shutil.rmtree(d, ignore_errors=True)
+
+
+# Hosting (opt-in): DEVTREE_FRONTEND_DIR=<path to frontend/dist> makes this one process serve the web app too. Unset = nothing changes.
+_fe = os.environ.get("DEVTREE_FRONTEND_DIR", "").strip()
+if _fe and os.path.isfile(os.path.join(_fe, "index.html")):
+    from fastapi.staticfiles import StaticFiles
+    app.mount("/", StaticFiles(directory=_fe, html=True), name="frontend")

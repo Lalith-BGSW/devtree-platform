@@ -27,6 +27,7 @@ from __future__ import annotations
 import json
 import os
 from dataclasses import dataclass, asdict
+from app.runtime_paths import data_dir
 
 from app.schema import (
     KNOWN_COLUMNS as _INITIAL_KNOWN_COLUMNS,
@@ -42,7 +43,7 @@ from app.schema import (
 # every time the server restarts, defeating the point of "confirm once".
 _PERSIST_PATH = os.environ.get(
     "SCHEMA_REGISTRY_PATH",
-    os.path.join(os.path.dirname(os.path.dirname(__file__)), "data", "confirmed_schemas.json"),
+    str(data_dir() / "confirmed_schemas.json"),
 )
 
 

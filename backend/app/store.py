@@ -11,6 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from app.models import NormalizedRecord, ValidationIssue
 from app.parsers.workbook_parser import ParsedWorkbook
+from app.runtime_paths import data_dir
 
 
 @dataclass
@@ -59,7 +60,7 @@ def _try_recover_session(workbook_id: str) -> WorkbookSession | None:
     return no results for every query, with no indication why."""
     import glob
     import os
-    uploads_dir = os.path.join(os.path.dirname(os.path.dirname(__file__)), "data", "uploads")
+    uploads_dir = str(data_dir() / "uploads")
     pattern = os.path.join(uploads_dir, f"{workbook_id}.*")
     matches = glob.glob(pattern)
     if not matches:

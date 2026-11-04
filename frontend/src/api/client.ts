@@ -1,7 +1,7 @@
 import type {
   WorkbookAnalysis, ProjectSummary, ChatQueryResponse, GenerateDtsResponse,
   DtsBatchUpdateResponse,
-  EntityRoleConfirmation, UsbToolRunResponse, UsbToolVerifyResponse, EthToolResponse, SpiToolResponse, UartToolResponse, I2cToolResponse, CombinedToolResponse, GenericPreviewResponse,
+  EntityRoleConfirmation, UsbToolRunResponse, UsbToolVerifyResponse, EthToolResponse, SpiToolResponse, UartToolResponse, I2cToolResponse, CombinedToolResponse, GenericPreviewResponse, GpioToolResponse,
 } from "../types";
 
 const BASE = "/api";
@@ -309,4 +309,15 @@ export async function genericPreviewRun(workbookId: string, project: string, aiD
   form.append("ai_draft", String(aiDraft));
   const res = await fetch(`${BASE}/workbook/${workbookId}/generic-tool/generate`, { method: "POST", body: form });
   return handle<GenericPreviewResponse>(res);
+}
+
+export async function gpioToolRun(workbookId: string, o: { project: string; includePins?: string[]; excludePins?: string[]; aiRoles?: boolean; kernel?: string }): Promise<GpioToolResponse> {
+  const form = new FormData();
+  form.append("project", o.project);
+  (o.includePins ?? []).forEach((v) => form.append("include_pins", v));
+  (o.excludePins ?? []).forEach((v) => form.append("exclude_pins", v));
+  form.append("ai_roles", String(o.aiRoles ?? false));
+  if (o.kernel && o.kernel.trim()) form.append("kernel", o.kernel.trim());
+  const res = await fetch(`${BASE}/workbook/${workbookId}/gpio-tool/generate`, { method: "POST", body: form });
+  return handle<GpioToolResponse>(res);
 }

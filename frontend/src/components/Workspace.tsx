@@ -6,6 +6,7 @@ import { PeripheralExtractPanel } from "./PeripheralExtractPanel";
 import { UsbToolPanel } from "./UsbToolPanel";
 import { EthToolPanel } from "./EthToolPanel";
 import { SpiToolPanel } from "./SpiToolPanel";
+import { GpioToolPanel } from "./GpioToolPanel";
 import { UartToolPanel } from "./UartToolPanel";
 import { I2cToolPanel } from "./I2cToolPanel";
 import { CombinedPanel } from "./CombinedPanel";
@@ -15,7 +16,7 @@ interface Props {
   projects: ProjectSummary[];
 }
 
-type Task = "usb" | "eth" | "spi" | "uart" | "i2c" | "all" | "update" | "other" | "export";
+type Task = "usb" | "eth" | "spi" | "uart" | "i2c" | "gpio" | "all" | "update" | "other" | "export";
 
 const TASKS: { key: Task; label: string }[] = [
   { key: "usb", label: "Generate USB files" },
@@ -23,6 +24,7 @@ const TASKS: { key: Task; label: string }[] = [
   { key: "spi", label: "Generate SPI files" },
   { key: "uart", label: "Generate UART files" },
   { key: "i2c", label: "Generate I2C files" },
+  { key: "gpio", label: "Generate GPIO control files" },
   { key: "all", label: "Combined DTS (all)" },
   { key: "update", label: "Update or check files" },
   { key: "other", label: "Other peripherals" },
@@ -117,6 +119,10 @@ export function Workspace({ workbookId, projects }: Props) {
 
       <div style={show("i2c")}>
         <I2cToolPanel key={activeProject} workbookId={workbookId} project={activeProject} />
+      </div>
+
+      <div style={show("gpio")}>
+        <GpioToolPanel key={activeProject} workbookId={workbookId} project={activeProject} />
       </div>
 
       <div style={show("all")}>

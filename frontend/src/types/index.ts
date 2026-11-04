@@ -281,3 +281,16 @@ export interface GenericPreviewResponse {
   report_text: string;
   soc: string | null;
 }
+
+export interface GpioToolResponse {
+  overview: { status: string; headline: string; pin_states: number; left_out: number; review_lines: number; open_decisions: number; roles: Record<string, number>; files: string[] };
+  pins: { pin: string; signal: string; role: string; active_low: boolean | null; direction: string | null; drive: string | null; bias: string | null; ai_role: string | null }[];
+  left_out: { pin: string; signal: string; reason: string }[];
+  items: { kind: string; text: string }[];
+  files: { name: string; role: string; text: string }[];
+  verification: { wrong: string[]; ambiguous: string[]; unverifiable: string[]; ok: number } | null;
+  validation_problems: string[];
+  report_text: string;
+  ai_roles: { status: string; note: string } | null;
+  bundle_zip_b64?: string | null;
+}

@@ -10,7 +10,7 @@ backend/.cache/
 *.updated
 output/
 tsconfig.tsbuildinfo
-
+build/
 backend/input/Nissan_CCS20_SA8155PSIP_PinMux.xlsm
 backend/samples/Honda_database_v2.xlsx
 backend/samples/Nissan_CCS20_SA8155PSIP_PinMux.xlsx

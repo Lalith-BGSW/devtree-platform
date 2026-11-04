@@ -65,6 +65,23 @@ DEFAULTS = {
 }
 
 usage_totals = {"calls": 0, "prompt_tokens": 0, "completion_tokens": 0}
+_daily = {"day": "", "calls": 0}
+
+
+def _daily_cap_check() -> None:
+    """Hosting safeguard: LLM_DAILY_CALL_CAP=N stops AI calls for the rest of the day after N calls (0 / unset = no cap)."""
+    try:
+        cap = int(os.environ.get("LLM_DAILY_CALL_CAP") or 0)
+    except ValueError:
+        cap = 0
+    if cap <= 0:
+        return
+    today = time.strftime("%Y-%m-%d")
+    if _daily["day"] != today:
+        _daily.update(day=today, calls=0)
+    if _daily["calls"] >= cap:
+        raise LLMError(f"the daily AI call limit ({cap}) is used up - the Python output is unaffected; try again tomorrow or raise LLM_DAILY_CALL_CAP")
+    _daily["calls"] += 1
 
 
 class LLMError(Exception):
@@ -99,7 +116,8 @@ def _load_env_file() -> None:
     """Read backend/.env (KEY=VALUE lines) into os.environ without overriding real environment variables."""
     if os.environ.get("PINMUX_NO_DOTENV"):          # set by scripts/run_all_tests.py: tests use their own mock gateway, never your real key
         return
-    path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".env")
+    from app.runtime_paths import env_file
+    path = env_file()
     if not os.path.exists(path):
         return
     try:
@@ -289,6 +307,7 @@ class _Completions:
 
     def create(self, model=None, messages=None, temperature=0.0, max_tokens=None, **_ignored):
         cfg = self._cfg
+        _daily_cap_check()
         url = (cfg["base_url"] + cfg["chat_path"].format(deployment=cfg["deployment"])
                + "?api-version=" + cfg["api_version"])
         body = {"messages": messages or []}

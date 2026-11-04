@@ -1,0 +1,16 @@
+[Unit]
+Description=Devtree platform (FastAPI)
+After=network.target
+
+[Service]
+User=devtree
+WorkingDirectory=/opt/devtree/backend
+Environment=DEVTREE_FRONTEND_DIR=/opt/devtree/frontend/dist
+Environment=DEVTREE_CORS_ORIGINS=https://DOMAIN
+Environment=LLM_DAILY_CALL_CAP=300
+# ONE worker: uploaded workbooks are kept in the process's memory
+ExecStart=/opt/devtree/backend/.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000 --workers 1 --proxy-headers
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

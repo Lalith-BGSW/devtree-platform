@@ -298,6 +298,23 @@ npm install
 npm run dev              # http://localhost:5173, proxies /api to :8000
 ```
 
+## Windows package
+
+Build a folder-based EXE and ZIP from the project root:
+
+```powershell
+.\packaging\windows\build.ps1
+```
+
+The build includes the compiled frontend, Python runtime, application templates
+and profiles. It runs a synthetic-workbook smoke test against the actual EXE
+before creating `dist/windows/DevtreePlatform-windows.zip`. Real credentials,
+customer workbooks and uploads are not bundled. Recipients extract the entire
+ZIP and run `DevtreePlatform.exe`; Python and Node.js are not required.
+User data is stored in `%LOCALAPPDATA%\DevtreePlatform`.
+See [Windows packaging instructions](packaging/windows/README.md) for setup,
+optional AI, logs, shutdown, external tools and clean-machine release checks.
+
 ## AI advisory (optional)
 
 **What it does.** For the pins the tool deliberately did NOT generate (shared pins, boot-strap pins, pins on an
@@ -614,3 +631,11 @@ A pin can sit on more than one Gen5 net. Its electrical setting (mux, drive, bia
 ## Non-Qualcomm workbooks (opt-in, unverified preview)
 
 `backend/tool/generic_dts_tool.py` (API: `POST /api/workbook/{id}/generic-tool/generate`) writes a review-only preview for workbooks whose pins are not TLMM pins (e.g. Telechips TCC8050: `GPSB_n`, `UART_n`, `I2C_n` on `GPIO_A06`...). Pins, controllers and mux numbers come from Selected Interface and the workbook; the SoC's real pinctrl binding is unknown, so every block is stamped UNVERIFIED and `NEEDS REVIEW`. An independent checker re-reads the file against the workbook. `--ai-draft` (needs `generic_draft` in `LLM_FEATURES`) adds a separate, clearly unverified AI-written draft. The Qualcomm engines and their output are not affected.
+
+## Hosting for a team
+
+See `deploy/HOSTING.md` (Ubuntu: `deploy/ubuntu/install.sh`, Windows: `deploy/windows/install.ps1`). Opt-in settings: `DEVTREE_FRONTEND_DIR` (serve the web app from the backend), `DEVTREE_CORS_ORIGINS`, `LLM_DAILY_CALL_CAP`. All are off / unchanged when unset.
+
+## GPIO control pins (reset / interrupt / enable / status)
+
+`backend/tool/gpio_dts_tool.py` (UI tab "Generate GPIO control files", API `POST /api/workbook/{id}/gpio-tool/generate`) writes `&tlmm` pin states for pins whose selected function is plain GPIO (also `WUP_GPIO`). Python writes the file (function `gpio`, drive, bias, direction from the workbook; an output's boot level only from ResetValue, flagged) and an independent checker re-reads it. The role of a line comes from keyword rules on the signal name and only adds a consumer hint comment (e.g. `reset-gpios = <&tlmm 13 GPIO_ACTIVE_LOW>`). Boot straps, USB lines (written by the USB engine) and unused pins are listed, not generated. `--ai-roles` (feature `gpio_roles` in `LLM_FEATURES`): AI may suggest a role for lines the name does not explain; it must quote the workbook, and the suggestion is a comment only.
