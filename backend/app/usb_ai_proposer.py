@@ -333,7 +333,8 @@ def apply_level_facts(text: str, facts: str):
                 cur = m.group(1)
             if cur == pin and ("NEEDS REVIEW: output pin" in l
                                or re.search(r"output-(?:high|low);\s*/\*\s*(?:NEEDS REVIEW: level inferred|source: Excel ResetValue)", l)):
-                lines[i] = f"{re.match(r'\s*', l).group(0)}{level};  /* source: FACT {n} */"
+                indent = re.match(r"\s*", l).group(0)
+                lines[i] = f"{indent}{level};  /* source: FACT {n} */"
                 applied.append((n, pin, level))
                 done = True
                 break
