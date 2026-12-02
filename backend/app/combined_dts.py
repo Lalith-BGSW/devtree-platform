@@ -38,11 +38,14 @@ def merge(parts: list[dict], project: str, generator: str = "combined_dts_tool")
     pm, ov = [], []                       # (peripheral, file text)
     for p in parts:
         for f in p.get("files") or []:
+            if f.get("role") == "ai_draft":
+                continue            # an AI draft is shown in its own tab only, never merged
             (pm if f.get("role") == "pinmux" else ov).append((p["peripheral"], f["text"]))
     conflicts, notes, sections = [], [], []
 
     # ---- pinmux
     tlmm_inner, head_pm, owner_label, owner_gpio = [], "", {}, {}
+    gen_inner, gen_labels = [], {}        # generic (&pinctrl) blocks of SoCs without TLMM numbers: UNVERIFIED previews
     n_nodes = 0
     for per, text in pm:
         head, blocks = _split_head(text)
@@ -60,14 +63,28 @@ def merge(parts: list[dict], project: str, generator: str = "combined_dts_tool")
                         conflicts.append(f"{g} is claimed by {owner_gpio[g][0].upper()} ({owner_gpio[g][1]}) and by {per.upper()} ({n['label']}) - one pin cannot serve both")
                     owner_gpio.setdefault(g, (per, n["label"]))
             tlmm_inner.append((per, _strip(inner)))
+        for b in [x for x in blocks if x["header"].startswith("&pinctrl")]:
+            inner = dts_style._inner(b["text"])
+            for lab in re.findall(r"\n\t(\w+): [\w-]+ \{", "\n" + inner):
+                if lab in owner_label and owner_label[lab] != per:
+                    conflicts.append(f"the node label \"{lab}\" is defined by both {owner_label[lab].upper()} and {per.upper()}")
+                owner_label.setdefault(lab, per)
+                gen_labels[lab] = per
+            gen_inner.append((per, _strip(inner), len(re.findall(r"\n\t\tconfig \{", "\n" + inner))))
     pins_by = {}
     for g, (per, _l) in owner_gpio.items():
         pins_by[per] = pins_by.get(per, 0) + 1
     files = []
-    if tlmm_inner:
-        body = "&tlmm {\n" + "\n\n".join(f"\t{SECTION.format(name=per.upper() + ' pin states')}\n\n{inner}" for per, inner in tlmm_inner) + "\n};"
-        names = ", ".join(sorted({per.upper() for per, _ in tlmm_inner}))
-        notice = f"/*\n * Combined pin states for {project} ({names}) - merged by {generator} from the per-peripheral engines.\n * Every NEEDS REVIEW comment is an open decision; nothing marked so is verified.\n */"
+    if tlmm_inner or gen_inner:
+        parts_ = []
+        if tlmm_inner:
+            parts_.append("&tlmm {\n" + "\n\n".join(f"\t{SECTION.format(name=per.upper() + ' pin states')}\n\n{inner}" for per, inner in tlmm_inner) + "\n};")
+        if gen_inner:
+            parts_.append("&pinctrl {\n" + "\n\n".join(f"\t{SECTION.format(name=per.upper() + ' pin states')}\n\n{inner}" for per, inner, _n in gen_inner) + "\n};")
+        body = "\n\n".join(parts_)
+        names = ", ".join(sorted({per.upper() for per, _ in tlmm_inner} | {per.upper() for per, _, _ in gen_inner}))
+        unv = ("\n * UNVERIFIED: the &pinctrl section (SoC without TLMM pin numbers) is a preview in Qualcomm-style syntax - the real binding is not known to the tool." if gen_inner else "")
+        notice = f"/*\n * Combined pin states for {project} ({names}) - merged by {generator} from the per-peripheral engines.\n * Every NEEDS REVIEW comment is an open decision; nothing marked so is verified.{unv}\n */"
         files.append({"name": f"{_slug(project)}_all_pinmux.dtsi", "role": "pinmux", "text": ((head_pm + "\n\n") if head_pm else "") + notice + "\n\n" + body + "\n"})
 
     # ---- overlay
@@ -99,6 +116,8 @@ def merge(parts: list[dict], project: str, generator: str = "combined_dts_tool")
     for b in dts_style.top_level_blocks(t):
         if b["header"].startswith("&tlmm"):
             labels |= {n["label"] for n in dts_style.parse_pin_nodes(dts_style._inner(b["text"]))[0]}
+        elif b["header"].startswith("&pinctrl"):
+            labels |= set(re.findall(r"\n\t(\w+): [\w-]+ \{", "\n" + dts_style._inner(b["text"])))
     refs = []
     for m in re.finditer(r"pinctrl-\d+\s*=\s*<([^>]*)>", t):
         refs += re.findall(r"&([A-Za-z_]\w*)", m.group(1))
@@ -111,6 +130,7 @@ def merge(parts: list[dict], project: str, generator: str = "combined_dts_tool")
     if unused:
         notes.append(f"{len(unused)} pin state(s) are defined but no pinctrl references them (for example board-wired control lines): " + ", ".join(unused[:8]) + (" ..." if len(unused) > 8 else ""))
     sections = [{"peripheral": per, "pin_states": pins_by.get(per, 0)} for per, _ in tlmm_inner]
+    sections += [{"peripheral": per, "pin_states": n} for per, _i, n in gen_inner]
     return {"files": files, "conflicts": conflicts, "sections": sections, "notes": notes, "pin_states": len(labels)}
 
 

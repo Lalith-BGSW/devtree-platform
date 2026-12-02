@@ -107,9 +107,24 @@ def run(args) -> EthToolResult:
             raise SystemExit(f"pin {p!r}: expected GPIO_N")
     bw = not getattr(args, "no_board_wiring", False)
     g = eg.generate(records, soc, args.project, fams, inc, exc, board_wiring=bw)
+    # tier 3: nothing mapped and the workbook has Ethernet-looking rows -> UNVERIFIED AI draft (never merged into Combined)
+    from app import generic_fallback as _gf
+    gen = None
+    if not g["pins"] and not g["text"]:
+        if getattr(args, "ai_check", False):
+            gen, _t3 = _gf.build_ai(records, args.project, "eth", soc)
+            if gen is None and _t3:
+                g["items"].append({"kind": "info", "text": "No draft could be made: " + _t3})
+        else:
+            _hint = _gf.rows_hint(records, "eth")
+            if _hint:
+                g["items"].append({"kind": "info", "text": _hint})
+    if gen:
+        g = {**g, **{k: gen[k] for k in ("text", "pins", "items", "review_lines")}, "left_out": [], "counts": {}}
+        g["items"] = list(gen["items"])
     res.soc, res.soc_known = soc, g["soc_known"]
     res.pins, res.left_out, res.counts, res.items = g["pins"], g["left_out"], g["counts"], g["items"]
-    if not g["soc_known"] and g["pins"]:
+    if not g["soc_known"] and g["pins"] and not gen:
         res.items.insert(0, {"kind": "decision", "text": f"No verified Ethernet pin table exists for {soc or 'this SoC'}: functions other than RGMII/RMII are not generated, and the rest are marked for review."})
     final = g["text"]
     res.text = final
@@ -117,7 +132,7 @@ def run(args) -> EthToolResult:
     res.validation_problems = problems
     styles, skipped, tmpl_roles = _styles_from(args, soc, res)
     if final:
-        bundle = dts_style.build_bundle(final, args.project, styles, generator="eth_dts_tool", peripheral="ethernet")
+        bundle = {"files": _gf.make_files(gen, args.project, "ethernet", "eth_dts_tool"), "notes": []} if gen else dts_style.build_bundle(final, args.project, styles, generator="eth_dts_tool", peripheral="ethernet")
         res.files = bundle["files"]
         res.bundle_notes += bundle["notes"]
         if skipped:
@@ -129,11 +144,11 @@ def run(args) -> EthToolResult:
                 with open(os.path.join(od, f["name"]), "w", encoding="utf-8", newline="") as fh:
                     fh.write(f["text"])
     written = "\n".join(f["text"].replace("\r\n", "\n") for f in res.files) if res.files else final
-    res.verification = eg.verify_text(written, records, soc, inc, exc, fams, board_wiring=bw)
+    res.verification = _gf.verify(res.files, records, "eth", eg._gpio_of) if gen else eg.verify_text(written, records, soc, inc, exc, fams, board_wiring=bw)
 
     # AI: the data check only. Findings are questions for a person; nothing in the files changes.
     from app import llm_client as _llm
-    if getattr(args, "ai_check", False):
+    if getattr(args, "ai_check", False) and not gen:
         from app import usb_ai_assist as ua
         before = dict(_llm.usage_totals)
         items = []
@@ -156,7 +171,10 @@ def run(args) -> EthToolResult:
         res.ai_ledger.append({"feature": "eth_check", "label": "Ethernet data check", "switch": "On" , "calls": calls, "tokens": toks,
                               "status": "ran" if calls else ("nothing to check" if res.ai_check["status"] == "none" else "not available: " + res.ai_check["note"]),
                               "effect": f"{res.ai_check['checked']} pin(s) read; {nf} verified finding(s) - nothing in the files was changed"})
-    if getattr(args, "ai_check", False):
+    if gen:
+        res.ai_ledger.append({"feature": "generic_draft", "label": "AI draft from raw Ethernet rows", "switch": "On", "calls": gen["usage"][0], "tokens": gen["usage"][1],
+                              "status": "ran", "effect": f"{len(gen['pins'])} pin(s) drafted, {len(gen['problems'])} failed Python's check - UNVERIFIED"})
+    if getattr(args, "ai_check", False) and not gen:
         from app import eth_ai as _ea
         b2 = dict(_llm.usage_totals)
         jr = _ea.judge(records, res.left_out, {p["gpio"] for p in g["pins"]})
@@ -177,7 +195,9 @@ def run(args) -> EthToolResult:
     v = res.verification
     review = sum(f["text"].count("NEEDS REVIEW") for f in res.files) if res.files else g["review_lines"]
     decisions = sum(1 for i in res.items if i["kind"] == "decision")
-    if problems or v["wrong"]:
+    if gen:
+        status, head = "needs_decisions", f"UNVERIFIED AI DRAFT from the workbook's Ethernet rows - {len(v['wrong'])} line(s) failed Python's check, nothing is verified"
+    elif problems or v["wrong"]:
         status, head = "problems", f"{len(problems) + len(v['wrong'])} problem(s) found - read them before using the files"
     elif not res.pins and not final:
         lanes = any("SGMII lane" in i["text"] for i in res.items)

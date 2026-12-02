@@ -1,5 +1,8 @@
+import { useAi, AiNote } from "./AiContext";
 import { useRef, useState } from "react";
-import { batchUpdateDts, downloadTextAsFile, usbToolVerify } from "../api/client";
+import { batchUpdateDts, downloadTextAsFile, usbToolVerify, dtsCheck } from "../api/client";
+import type { DtsCheckResponse } from "../api/client";
+import { FilePicker } from "./FilePicker";
 import type { DtsBatchUpdateResponse, UsbToolVerifyResponse } from "../types";
 
 interface Props {
@@ -18,10 +21,13 @@ export function DtsUpdatePanel({ workbookId, project }: Props) {
   const [result, setResult] = useState<DtsBatchUpdateResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [expandedFile, setExpandedFile] = useState<string | null>(null);
-  const [useAiFallback, setUseAiFallback] = useState(false);
+  const { on: useAiFallback } = useAi();
   const [checking, setChecking] = useState(false);
   const [checks, setChecks] = useState<{ name: string; result?: UsbToolVerifyResponse; error?: string }[]>([]);
   const inputRef = useRef<HTMLInputElement>(null);
+  const [refFiles, setRefFiles] = useState<File[]>([]);
+  const [cross, setCross] = useState<DtsCheckResponse | null>(null);
+  const [crossBusy, setCrossBusy] = useState(false);
 
   function addFiles(files: FileList) {
     const additions: PendingFile[] = Array.from(files).map((f) => ({
@@ -57,6 +63,18 @@ export function DtsUpdatePanel({ workbookId, project }: Props) {
     setChecking(false);
   }
 
+  async function handleCross() {
+    setCrossBusy(true);
+    setError(null);
+    try {
+      setCross(await dtsCheck(workbookId, project, pending.map((p) => p.file), refFiles));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Cross-file check failed.");
+    } finally {
+      setCrossBusy(false);
+    }
+  }
+
   async function handleRun() {
     if (pending.length === 0) return;
     setRunning(true);
@@ -81,15 +99,7 @@ export function DtsUpdatePanel({ workbookId, project }: Props) {
         notes each old and new value; anything it does not recognize stays as it was. <strong>Check only</strong> changes nothing
         and reports each pin as wrong, ambiguous, unverifiable or confirmed.
       </p>
-      <label style={{ display: "flex", alignItems: "flex-start", gap: 8, marginBottom: 16 }}>
-        <input type="checkbox" checked={useAiFallback} onChange={(event) => setUseAiFallback(event.target.checked)} style={{ marginTop: 4 }} />
-        <span>
-          Let the AI read nodes the app does not recognize
-          <span className="muted small" style={{ display: "block" }}>
-            Advice only. It never edits those nodes; what it finds appears in the review report.
-          </span>
-        </span>
-      </label>
+      <AiNote what="reads nodes the app does not recognize (advice only, shown in the review report)." />
 
       {error && <div className="error-banner">{error}</div>}
 
@@ -143,6 +153,40 @@ export function DtsUpdatePanel({ workbookId, project }: Props) {
           {checking ? "Checking…" : "Check only"}
         </button>
       </div>
+
+      <details className="fold" style={{ marginTop: 12 }}>
+        <summary>Cross-file check (optional)</summary>
+        <div style={{ padding: "8px 0" }}>
+          <p className="muted" style={{ marginTop: 0, maxWidth: "64ch" }}>
+            Finds pin states nothing uses, references with no state, labels defined twice, and workbook pins that have a signal but no
+            state. Add your board or BSP files below so labels they define or use are taken into account. Nothing is changed.
+          </p>
+          <div className="muted" style={{ fontSize: 12, marginBottom: 4 }}>BSP / board files (reference only)</div>
+          <FilePicker files={refFiles} onChange={setRefFiles} label="Add BSP file" />
+          <div className="btn-row">
+            <button className="btn" onClick={handleCross} disabled={crossBusy || pending.length === 0}>
+              {crossBusy ? "Checking…" : "Run cross-file check"}
+            </button>
+            {cross && (
+              <button className="btn" onClick={() => downloadTextAsFile(`${project.toLowerCase()}_dts_check.md`, cross.report_text, "text/markdown")}>
+                Download report
+              </button>
+            )}
+          </div>
+          {cross && (
+            <>
+              <div style={{ display: "flex", gap: 16, margin: "8px 0", flexWrap: "wrap" }}>
+                <span style={{ color: cross.counts.unreferenced ? "var(--warn)" : "var(--muted)" }}>{cross.counts.unreferenced} not used</span>
+                <span style={{ color: cross.counts.undefined ? "var(--error)" : "var(--muted)" }}>{cross.counts.undefined} not defined</span>
+                <span style={{ color: cross.counts.duplicates ? "var(--error)" : "var(--muted)" }}>{cross.counts.duplicates} duplicate label(s)</span>
+                <span style={{ color: cross.counts.no_state ? "var(--warn)" : "var(--muted)" }}>{cross.counts.no_state} pin(s) without a state</span>
+                <span style={{ color: "var(--ok)" }}>{cross.counts.claimed} pin(s) covered</span>
+              </div>
+              <div className="code-wrap"><pre className="dts-preview md-view">{cross.report_text}</pre></div>
+            </>
+          )}
+        </div>
+      </details>
 
       {checks.map((c, i) => (
         <div key={i} style={{ marginTop: 16 }}>

@@ -282,6 +282,25 @@ export interface GenericPreviewResponse {
   soc: string | null;
 }
 
+export interface DisplayToolResponse {
+  overview: { status: string; headline: string; pin_states: number; dedicated: number; elsewhere: number; open_decisions: number; roles: string[]; profile: string; profile_confirmed: boolean; files: string[] };
+  pins: { pin: string; signal: string; role: string; rule: string | null; function: string; direction: string; confidence: string; path: string }[];
+  dedicated: { pin: string; signal: string }[];
+  elsewhere: { pin: string; signal: string; where: string }[];
+  left_out: { pin: string; signal: string; reason: string }[];
+  items: { kind: string; text: string }[];
+  files: { name: string; role: string; text: string }[];
+  verification: { wrong: string[]; ambiguous: string[]; unverifiable: string[]; ok: number } | null;
+  validation_problems: string[];
+  report_text: string;
+  ai_ledger: { feature: string; label: string; calls: number; tokens: number; status: string; effect: string }[];
+  profile: Record<string, unknown> | null;
+  profile_check: { errors: string[]; warnings: string[] } | null;
+  profile_proposal: { status: string; note?: string; dropped?: string[] } | null;
+  profile_saved: string | null;
+  bundle_zip_b64?: string | null;
+}
+
 export interface GpioToolResponse {
   overview: { status: string; headline: string; pin_states: number; left_out: number; review_lines: number; open_decisions: number; roles: Record<string, number>; files: string[] };
   pins: { pin: string; signal: string; role: string; active_low: boolean | null; direction: string | null; drive: string | null; bias: string | null; ai_role: string | null }[];

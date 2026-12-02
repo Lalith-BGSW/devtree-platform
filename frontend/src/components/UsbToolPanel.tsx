@@ -1,9 +1,12 @@
-import { useEffect, useState } from "react";
+import { ResultViews } from "./ResultViews";
+import { FilePicker } from "./FilePicker";
+import { TrustBadge, trustOf } from "./Trust";
+import { useState } from "react";
 import { compareRuns, type RunSnapshot } from "../lib/compareRuns";
 import { RunComparison } from "./RunComparison";
 import type { ReactNode } from "react";
-import { usbToolRun, downloadTextAsFile, aiStatus } from "../api/client";
-import type { AiStatus } from "../api/client";
+import { usbToolRun, downloadTextAsFile, copyText } from "../api/client";
+import { useAi, AiNote } from "./AiContext";
 import type { UsbToolRunResponse } from "../types";
 
 interface Props {
@@ -27,7 +30,8 @@ export function UsbToolPanel({ workbookId, project }: Props) {
   const [overlayFile, setOverlayFile] = useState<File | null>(null);
   const [insertAfter, setInsertAfter] = useState("");
   const [vbusPinText, setVbusPinText] = useState("");
-  const [aiMode, setAiMode] = useState<"off" | "explain" | "hybrid">("off");
+  const { on: aiOn } = useAi();
+  const aiMode: "off" | "hybrid" = aiOn ? "hybrid" : "off";
   const [docsFiles, setDocsFiles] = useState<File[]>([]);
   const [templateFiles, setTemplateFiles] = useState<File[]>([]);
   const [facts, setFacts] = useState("");
@@ -39,11 +43,6 @@ export function UsbToolPanel({ workbookId, project }: Props) {
   const [kernelBase, setKernelBase] = useState("");
   const [tab, setTab] = useState<string>("");
   const [aiDraftFile, setAiDraftFile] = useState<File | null>(null);
-  const [ai, setAi] = useState<AiStatus | null>(null);
-
-  useEffect(() => {
-    aiStatus().then(setAi).catch(() => setAi(null));
-  }, []);
   const [running, setRunning] = useState(false);
   const [result, setResult] = useState<UsbToolRunResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -57,8 +56,12 @@ export function UsbToolPanel({ workbookId, project }: Props) {
     return text.split(",").map((s) => s.trim()).filter(Boolean);
   }
 
-  function handleCopy(text: string, key: string) {
-    navigator.clipboard.writeText(text);
+  async function handleCopy(text: string, key: string) {
+    if (!await copyText(text)) {
+      setError("Copy failed. Select the text and press Ctrl+C, or download the file.");
+      return;
+    }
+    setError(null);
     setCopiedKey(key);
     setTimeout(() => setCopiedKey(null), 2000);
   }
@@ -93,14 +96,14 @@ export function UsbToolPanel({ workbookId, project }: Props) {
         project,
         pattern: patternOverride ?? pattern,
         vbusPin: splitList(vbusPinText),
-        aiAdvice: aiMode === "explain" && !!ai?.configured,      // Hybrid does not also run the explainer: it adds tokens, not output
-        aiPropose: (aiMode === "hybrid" || !!aiDraftFile || docsFiles.length > 0) && !!ai?.configured,
+        aiAdvice: false,      // Hybrid does not also run the explainer: it adds tokens, not output
+        aiPropose: (aiOn || !!aiDraftFile || docsFiles.length > 0),
         docsFiles,
         templateFiles,
         roles: roleList,
         includePins: pinList,
         excludePins: exList,
-        aiSuggest: aiMode === "hybrid" && !!ai?.configured,
+        aiSuggest: aiOn,
         levelSource,
         kernel,
         kernelBase,
@@ -224,7 +227,7 @@ export function UsbToolPanel({ workbookId, project }: Props) {
   // Tabs for the code viewer: the deliverable files first, then the other views.
   const fileTabs = (result?.files ?? []).map((f) => ({
     key: "file:" + f.name, label: f.name, text: f.text, file: f.name,
-    note: f.role === "pinmux" ? "Pin states under &tlmm. Deliverable file." : "USB controller and regulator nodes that use those pin states. Deliverable file.",
+    note: f.role === "pinmux" ? (f.text.includes("&tlmm {") ? "Pin states under &tlmm. Deliverable file." : "Pin states under &pinctrl - UNVERIFIED preview, binding not confirmed. Deliverable file.") : "USB controller and regulator nodes that use those pin states. Deliverable file.",
     warn: f.note || "",
   }));
   const overlayText = result?.overlay_text ? "\n\n/* ---- overlay / regulators ---- */\n" + result.overlay_text : "";
@@ -271,41 +274,22 @@ export function UsbToolPanel({ workbookId, project }: Props) {
         </div>
       )}
 
+      <AiNote what="a corrected copy of the Python file appears next to it (the Python file is never edited), and an AI draft only if nothing is found but related rows exist." />
       <div className="form-grid" style={{ marginBottom: 14 }}>
-        <Field label="Linux kernel version" hint="Sets the layout of the pin-state file. Leave empty for the default style.">
-          <input type="text" value={kernel} onChange={(e) => setKernel(e.target.value)} placeholder="e.g. 6.6" style={{ maxWidth: 160 }} />
+        <Field label="Template files" hint="Your project's pinmux .dtsi or overlay .dts. Only the layout is copied, never pins or names. Add them one at a time if they are in different folders.">
+          <FilePicker files={templateFiles} onChange={setTemplateFiles} />
         </Field>
-        <Field
-          label="AI assistance"
-          hint={ai?.configured
-            ? "The app generates and checks every line. The AI only suggests, and nothing changes until you confirm."
-            : "Not available: set LLM_API_KEY and LLM_DEPLOYMENT in backend/.env and restart the backend."}
-        >
-          <select value={aiMode} disabled={!ai?.configured} onChange={(e) => setAiMode(e.target.value as "off" | "explain" | "hybrid")}>
-            <option value="off">Off (no AI)</option>
-            <option value="hybrid">On, recommended</option>
-            <option value="explain">Only explain flagged pins</option>
-          </select>
-        </Field>
+        {templateFiles.length === 0 && (
+          <Field label="Linux kernel version" hint="Sets the layout of the pin-state file. Leave empty for the default style.">
+            <input type="text" value={kernel} onChange={(e) => setKernel(e.target.value)} placeholder="e.g. 6.6" style={{ maxWidth: 160 }} />
+          </Field>
+        )}
       </div>
 
       <details className="fold">
-        <summary>More options <span className="hint">template files, wiring style, your decisions, existing files</span></summary>
+        <summary>Advanced <span className="hint">only if the results ask for it</span></summary>
         <div className="fold-body">
-          <div>
-            <h3 className="sub-title" style={{ marginTop: 0 }}>File format</h3>
-            <div className="form-grid">
-              <Field label="Template files" hint="Your project's pinmux .dtsi or overlay .dts. Only the layout is copied, never pins or names. A template overrides the kernel version.">
-                <input type="file" accept=".dts,.dtsi" multiple onChange={(e) => setTemplateFiles(Array.from(e.target.files ?? []))} />
-              </Field>
-              <Field label="Vendor kernel source" hint="Raw-file URL of your vendor git mirror, used with the kernel version. Empty means mainline Linux.">
-                <input type="text" value={kernelBase} onChange={(e) => setKernelBase(e.target.value)} placeholder="e.g. https://git.example.com/raw/vendor-kernel" />
-              </Field>
-            </div>
-          </div>
-
-          <div>
-            <h3 className="sub-title" style={{ marginTop: 0 }}>Wiring style</h3>
+          <div className="form-grid">
             <Field label="How VBUS and over-current are wired" hint="Automatic reads it from your files and asks if it cannot tell.">
               <select value={pattern} onChange={(e) => setPattern(e.target.value as "auto" | "controller" | "regulator")} style={{ maxWidth: 420 }}>
                 <option value="auto">Automatic</option>
@@ -313,53 +297,44 @@ export function UsbToolPanel({ workbookId, project }: Props) {
                 <option value="regulator">Regulator: a regulator-fixed node per controller</option>
               </select>
             </Field>
+            <Field label="Output levels at boot" hint="The workbook has no real boot-level column.">
+              <select value={levelSource} onChange={(e) => setLevelSource(e.target.value)}>
+                <option value="convention">Convention: VBUS enables off, others left for review</option>
+                <option value="excel">Excel ResetValue (usually low on every pin)</option>
+                <option value="none">Leave every output level for review</option>
+              </select>
+            </Field>
+            <Field label="Shared VBUS-enable pins" hint="Comma-separated, for example GPIO_12.">
+              <input type="text" value={vbusPinText} onChange={(e) => setVbusPinText(e.target.value)} placeholder="GPIO_12" />
+            </Field>
+            <Field label="Signal roles" hint="For example SIGNAL_A=oc, SIGNAL_B=vbus.">
+              <input type="text" value={rolesText} onChange={(e) => setRolesText(e.target.value)} placeholder="SIGNAL_A=oc, SIGNAL_B=vbus" />
+            </Field>
+            {templateFiles.length === 0 && (
+              <Field label="Vendor kernel source" hint="Raw-file URL of your vendor git mirror, used with the kernel version. Empty means mainline Linux.">
+                <input type="text" value={kernelBase} onChange={(e) => setKernelBase(e.target.value)} placeholder="e.g. https://git.example.com/raw/vendor-kernel" />
+              </Field>
+            )}
+            <Field label="Existing DTS to update" hint="Leave empty to generate from scratch.">
+              <input type="file" onChange={(e) => setDtsFile(e.target.files?.[0] ?? null)} />
+            </Field>
+            {pattern === "regulator" && (
+              <Field label="Overlay .dts" hint="Where the regulator and &usbN blocks go.">
+                <input type="file" onChange={(e) => setOverlayFile(e.target.files?.[0] ?? null)} />
+              </Field>
+            )}
+            {pattern === "regulator" && overlayFile && (
+              <Field label="Insert regulators after node">
+                <input type="text" value={insertAfter} onChange={(e) => setInsertAfter(e.target.value)} placeholder="e.g. emrst" />
+              </Field>
+            )}
           </div>
-
-          <div>
-            <h3 className="sub-title" style={{ marginTop: 0 }}>Your decisions</h3>
-            <p className="muted small" style={{ margin: "0 0 10px" }}>Only needed when the results ask for them.</p>
-            <div className="form-grid">
-              <Field label="Output levels at boot" hint="The workbook has no real boot-level column.">
-                <select value={levelSource} onChange={(e) => setLevelSource(e.target.value)}>
-                  <option value="convention">Convention: VBUS enables off, others left for review</option>
-                  <option value="excel">Excel ResetValue (usually low on every pin)</option>
-                  <option value="none">Leave every output level for review</option>
-                </select>
-              </Field>
-              <Field label="Shared VBUS-enable pins" hint="Comma-separated, for example GPIO_12.">
-                <input type="text" value={vbusPinText} onChange={(e) => setVbusPinText(e.target.value)} placeholder="GPIO_12" />
-              </Field>
-              <Field label="Signal roles" hint="For example SIGNAL_A=oc, SIGNAL_B=vbus.">
-                <input type="text" value={rolesText} onChange={(e) => setRolesText(e.target.value)} placeholder="SIGNAL_A=oc, SIGNAL_B=vbus" />
-              </Field>
-            </div>
-          </div>
-
-          <div>
-            <h3 className="sub-title" style={{ marginTop: 0 }}>Existing files</h3>
-            <div className="form-grid">
-              <Field label="Existing DTS to update" hint="Leave empty to generate from scratch.">
-                <input type="file" onChange={(e) => setDtsFile(e.target.files?.[0] ?? null)} />
-              </Field>
-              {pattern === "regulator" && (
-                <Field label="Overlay .dts" hint="Where the regulator and &usbN blocks go.">
-                  <input type="file" onChange={(e) => setOverlayFile(e.target.files?.[0] ?? null)} />
-                </Field>
-              )}
-              {pattern === "regulator" && overlayFile && (
-                <Field label="Insert regulators after node">
-                  <input type="text" value={insertAfter} onChange={(e) => setInsertAfter(e.target.value)} placeholder="e.g. emrst" />
-                </Field>
-              )}
-            </div>
-          </div>
-
-          {aiMode === "hybrid" && ai?.configured && (
+          {aiOn && (
             <div>
               <h3 className="sub-title" style={{ marginTop: 0 }}>Extra information for the AI</h3>
               <div className="form-grid">
                 <Field label="Documents" hint=".txt or .md (convert PDFs to text first). The app drops any fact whose quote is not in the document.">
-                  <input type="file" multiple accept=".txt,.md" onChange={(e) => setDocsFiles(Array.from(e.target.files ?? []))} />
+                  <FilePicker files={docsFiles} onChange={setDocsFiles} accept=".txt,.md" label="Add document" />
                 </Field>
                 <Field label="A draft to correct" hint="Yours, a colleague's or Copilot's. It is checked against the workbook first.">
                   <input type="file" accept=".dts,.dtsi,.txt" onChange={(e) => setAiDraftFile(e.target.files?.[0] ?? null)} />
@@ -384,6 +359,7 @@ export function UsbToolPanel({ workbookId, project }: Props) {
           {/* RESULT AT A GLANCE - every number is counted from the FINAL files, never from an intermediate step */}
           <div className={`status ${statusTone}`}>
             <h3>{ov ? ov.headline : result.validation_problems.length === 0 ? "Generated and verified" : `${result.validation_problems.length} validation problem(s)`}</h3>
+            <p><TrustBadge trust={trustOf(result.files)} /></p>
             <p>
               {ov
                 ? <>
@@ -430,6 +406,7 @@ export function UsbToolPanel({ workbookId, project }: Props) {
           {ckFound.length > 0 && <div className="ai-block">{checkBlock}</div>}
           {sgHasAction && <div className="ai-block">{suggestBlock}</div>}
 
+          <ResultViews workbookId={workbookId} project={project} kind="usb" files={result.files ?? []}>
           {tabs.length > 0 && active && (
             <div style={{ marginBottom: 24 }}>
               <div className="btn-row" style={{ margin: "0 0 10px", justifyContent: "space-between" }}>
@@ -465,6 +442,7 @@ export function UsbToolPanel({ workbookId, project }: Props) {
               </div>
             </div>
           )}
+          </ResultViews>
 
           {/* everything technical, collapsed */}
           {cmp && (

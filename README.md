@@ -639,3 +639,141 @@ See `deploy/HOSTING.md` (Ubuntu: `deploy/ubuntu/install.sh`, Windows: `deploy/wi
 ## GPIO control pins (reset / interrupt / enable / status)
 
 `backend/tool/gpio_dts_tool.py` (UI tab "Generate GPIO control files", API `POST /api/workbook/{id}/gpio-tool/generate`) writes `&tlmm` pin states for pins whose selected function is plain GPIO (also `WUP_GPIO`). Python writes the file (function `gpio`, drive, bias, direction from the workbook; an output's boot level only from ResetValue, flagged) and an independent checker re-reads it. The role of a line comes from keyword rules on the signal name and only adds a consumer hint comment (e.g. `reset-gpios = <&tlmm 13 GPIO_ACTIVE_LOW>`). Boot straps, USB lines (written by the USB engine) and unused pins are listed, not generated. `--ai-roles` (feature `gpio_roles` in `LLM_FEATURES`): AI may suggest a role for lines the name does not explain; it must quote the workbook, and the suggestion is a comment only.
+
+## Other SoC families (no TLMM numbers) in the SPI / UART / I2C / Combined tabs
+
+When the Qualcomm engine finds no pin for a peripheral AND the workbook selects `GPSB_n` / `UART_n` / `I2C_n` controllers on pins that have no
+TLMM number (for example Telechips TCC8050), the same tabs now show the result in the same layout: a pin-state file, a controller file, the report,
+the open decisions and the independent check. The trigger is the data, never a project name; a workbook with TLMM-numbered pins never takes this path.
+Everything is stamped UNVERIFIED: the SoC's real pinctrl binding is not known (code: `backend/app/generic_fallback.py`, test: `generic_fallback_test.py`).
+
+USB tab/Combined for such workbooks: the VBUS-enable, over-current and hub-reset pins are written as UNVERIFIED plain GPIO pin states and, when a pin's signal names a USB instance and a VBUS/over-current role, an overlay with `&usbN` blocks in the Qualcomm 'controller' layout (pinctrl-0 plus NEEDS REVIEW comments for the gpio properties, mode and dwc3 child, which the workbook cannot state); the output level is never generated; bus pins stay in their own tab.
+
+AI help for such workbooks (advice only, switched by `generic_draft` in `LLM_FEATURES`, now in the default): with "AI data check" / AI assistance on, SPI, UART, I2C and USB add an
+"AI suggestion" section to the report - a draft pin-state fragment, or a suggested USB wiring - stamped UNVERIFIED, with pins outside the workbook flagged. It never changes a generated file.
+
+AI second opinion (same switch, `generic_draft`): for a workbook on the non-Qualcomm path the report also gets a table of data problems the AI spotted (TX/RX swaps, a
+pull setting that contradicts the signal, one controller with two mux numbers ...). Python keeps a finding only if the pin was one it sent and the quote occurs in that pin's own row;
+the rest are dropped and counted. It never judges the SoC binding and never changes a file.
+
+## Tier 3 - AI draft when a format cannot be mapped
+
+Order of attempts for SPI / UART / I2C: (1) the verified engine for known formats, (2) the Python generic preview (UNVERIFIED), (3) with "AI data check" on and `generic_draft` enabled,
+the AI reads the workbook rows that loosely match the peripheral (keywords in `backend/app/ai_rowdraft.py`, overridable per peripheral in `backend/data/rowdraft_keywords.json`) and drafts a DTS.
+Python audits the draft: every pin must be a row it was sent, every mux / drive number must occur in that pin's row, polarity and invented-binding checks; failing lines keep their text and get an
+`UNVERIFIED` tag. The file is role `ai_draft` and is never merged by Combined. With AI off the report says how many rows looked related and how to enable the draft.
+
+## Profile layer and Display tab
+
+* **Profile** (`backend/app/profile.py`, files in `backend/data/profiles/<project>.json`): the editable words that describe a workbook - keyword regexes that pick the rows
+  of spi/uart/i2c/usb/eth/display (used by the AI draft from raw rows), controller-name prefixes, and the display rules (`scope`, `dedicated`, `ignore`, `roles`).
+  Lookup order: project file, SoC file, built-in default. Python validates a profile against the real workbook (invalid regex = error; a rule that matches no row = warning).
+  The AI can **propose** a profile (`generic_draft` in `LLM_FEATURES`); Python keeps only patterns that compile and match a row, and the result stays *not confirmed*
+  until a person presses "Confirm and save profile" (CLI: `--save-profile`).
+* **Display tab** (`display_dts_tool.py`, route `/api/workbook/{id}/display-tool/generate`): control pins (backlight / reset / interrupt / detect / enable / fault / standby)
+  become pin states - the verified `&tlmm` path for TLMM-numbered pins, the UNVERIFIED generic `&pinctrl` preview for the others, both re-read by an independent check.
+  LVDS / DSI / DP pads are listed as "not pinctrl"; a pin whose direction contradicts its name (a reset line marked IN) is raised as a decision. No panel timings,
+  lane mapping or panel/bridge nodes are generated: they are not in a PinMux workbook. Display is standalone (not merged into Combined) to avoid writing a pin twice.
+* **AI draft from raw rows** now also covers Ethernet (and USB when nothing at all could be generated, and Display when no pin matches).
+
+### Primary / secondary columns
+Row picking no longer greps every cell. The profile's `columns` say which fields are **primary** (what the pin is configured as: selected interface, pinmuxed name, interface group, function select - these decide membership), **secondary** (signal / net names - kept as lower confidence, marked `_confidence: secondary` for the AI and "Matched by" in the Display table) and **ignore** (field-name regexes of reference columns that list every alternate function of a pad - never used). If a workbook has none of the named columns, all non-ignored columns count as secondary, so a new layout still works. The AI can propose the column map (Python keeps only column names that exist); `validate` warns about missing or very sparse columns. Effect on the Suzuki workbook: Ethernet candidates 26 -> 0 (they came only from the reference column).
+
+### Layout of the generic (non-Qualcomm) preview
+The preview now uses the same shape as the standard engines: one node per signal (`gpsb_06_clk: gpsb_06_clk { mux { pins; function; } config { pins; bias; drive-strength; } }`), controller nodes list them in `pinctrl-0 = <&a &b ...>`. Only the parent (`&pinctrl` instead of `&tlmm`) and the UNVERIFIED banner differ.
+
+## Workflow (tabs)
+- **Use AI** (top right) is one switch for every tab. On: a second opinion on workbook data (never edits files); an AI draft only when nothing is found but related rows exist; a profile proposal (Settings tab, button) for unfamiliar wording. Off: Python only.
+- Every result carries one trust badge, decided from the files: **Verified**, **Unverified preview**, **AI draft**, **Nothing found**. The **Overview** tab runs every peripheral once (no AI) and lists these states.
+- **Settings** holds the profile for the project (column roles, wording rules): check against rows, optionally ask the AI to propose, confirm once. API: `/api/workbook/{id}/profile/inspect|save`; CLI: `backend/tool/profile_tool.py`.
+
+## Python DTS / AI-corrected DTS / Changes (inside every peripheral tab)
+With **Use AI** on, each tab's file area has three views: **Python DTS** (unchanged, the reference), **AI-corrected DTS** (a COPY with the AI's edits, red = Python's line, green = the AI's) and **Changes** (each edit with the AI's reason, or why Python refused it). It runs automatically after Python generates and reviews exactly the files shown (so options like families or kernel are respected). With Use AI off the tab looks as before.
+The AI only proposes line edits (`replace` / `insert_after` / `delete` of a line that occurs exactly once). Python accepts an edit only if its line is found once, braces stay balanced, every pin it uses is already in the file or named by a workbook row, and it names no project/SoC. The copy never goes into Combined. When Python found nothing, the tab shows the AI draft instead (labelled, audited by Python). CLI: `backend/tool/ai_review_tool.py`; code: `backend/app/ai_review.py`, `frontend/src/components/ResultViews.tsx`.
+
+## Known limit: heavy generate calls block the server
+The generate routes are plain `async def` handlers that run synchronous code, so while one runs the server answers nothing else (a request for `/api/ai/status` waits behind it). The AI status is therefore fetched at page load, retried until the server answers, and shown as "checking…" (never "not configured") until then; the Overview tab runs its peripherals one at a time.
+
+
+## What was checked (AI review evidence)
+Under the AI-corrected view, a panel shows what the review rested on:
+- **Python facts**: rows sent, nodes, pins, related rows left out, plus the guide's format checks (for example every `mux` block has a function) and a check that every pin in the file is a pin of the workbook. All counted by Python.
+- **The AI's checklist**, labelled "AI opinion": what the AI says it compared. Not a proof.
+- **What the AI received**: the workbook rows as markdown tables (rows used, and related rows left out with Python's reason) and the review guide.
+The guide is `backend/app/review_guides/default.md` (a file named after the peripheral, such as `spi.md`, wins for that tab). Its json block lists the format checks Python runs. Long files are sent in pieces; edits are still applied to the whole file.
+**Settings > Test the AI review** breaks one property in a copy of a real Python file and reports whether the AI proposes the fix (caught / partly / missed). Nothing is saved.
+
+The AI's "problem" entries about drive-strength and function are cross-checked by Python against the rows (the drive number is read from the workbook's drive column: `x4`, `1: x4`, `4mA`; anything else is not checked). If Python finds no difference the entry is shown as "Disputed by Python". When the line an edit targets repeats in the file, the AI names a pin of the node and Python picks the occurrence inside that node.
+
+## Cross-file checks (`backend/app/dts_check.py`)
+
+Reads pin states from any set of `.dts`/`.dtsi` files (nested mux/config or flat style, tolerant of stray braces and comments) and reports:
+pin states defined but referenced by no `pinctrl-N`, references with no state, labels defined twice (your file vs. a BSP file), and workbook
+GPIOs that have a signal but no state. The USB tool appends a NEEDS REVIEW comment listing any state it generated that nothing references.
+Reference (BSP/board) files only supply labels and references; nothing is ever edited. API: `POST /api/workbook/{id}/dts-check`.
+Tests: `backend/scripts/dts_check_test.py`.
+
+## QNX USB pass-through (`backend/app/qnx_pass.py`, QNX tab)
+
+Datasheet values (core base, PHY base, interrupts) are given by the user; the tool parses and checks them (numbers, overlaps, repeated
+interrupts, GIC range) and writes the QNX `pass loc` / `pass intr` lines and the gvm `.dtsi` type-loc / type-intr nodes. It knows no address.
+The values can be read from a Linux USB `.dtsi` (`POST /api/qnx-pass/extract`: core base, PHY base, every interrupt; SPI n -> GIC n+32, PDC interrupts need the SoC's offset). Output: a gvm `.dtsi` in the vendor layout and plain `pass` lines. API: `POST /api/qnx-pass`. Tests: `backend/scripts/qnx_pass_test.py`.
+
+## QNX: Check base DTS
+
+Under the QNX hypervisor target, the **Check base DTS** tab takes the whole folder of base DTS files (Qualcomm's linked `.dts`/`.dtsi` set), merges them by node path, and compares the pass-through entries with your values (the same values as the USB pass-through tab).
+
+- Each item is reported as OK, wrong (fixed in place), missing (added into the file that already holds that section), your decision (found at another address, tick to replace), or extra (left alone).
+- Uploaded files are never edited. Fixes are written to copies (same folder layout, plus a report) and the copies are read again and re-checked.
+- Matching is by address or interrupt number; names only suggest a decision. Your values are treated as the truth. USB only for now.
+- API: `POST /api/qnx-check` (multipart: `spec`, `files`, `pdc_offset`, `guest`, `accept`). Test: `scripts/qnx_check_test.py`.
+
+### Base file and include chain (Linux .dts/.dtsi, and gvm)
+
+Upload the whole vendor folder, choose the **base file** (a `.dts`), and the check follows its `#include "..."` lines through the uploaded files, in include order, and ignores every file it does not reach.
+
+- An included file that is not in the folder is listed as **file not found**, with the file that includes it. `<...>` system headers are not part of the folder and are not checked.
+- Linux mode reads each USB controller (reg-names `core_base`), its PHY (`hsusb_phy_base`, found through the dwc3 `usb-phy`) and its interrupts, then compares with your values. Wrong values are fixed in place; a missing interrupt is appended to `interrupts-extended` / `interrupt-names` (trigger type assumed, flagged). A missing controller or register block is reported, not invented.
+- PDC offset is optional for Linux files: `pdc N` values are compared with the file's PDC pins directly; it is needed only to compare a plain GIC number with a PDC pin.
+- The linked files are shown as a tree (`LinkedFilesTree.tsx`): each file carries a badge per checked component. Every result item has a `component` field (USB now), so later components (UART, SPI, I2C ...) appear in the tree without UI changes.
+- Code: `app/linux_usb_check.py`; test: `scripts/linux_usb_check_test.py`. API: `POST /api/qnx-check` with `format=linux|qnx` and `base`.
+
+## The five-step flow
+
+The app is one flow, the same for every target: **1 Environment** (Linux or QNX hypervisor) -> **2 Data** -> **3 Base files** -> **4 Check and fix** -> **5 Export**.
+
+- **Data.** Linux: the pin-mux workbook works as before (upload, structure check, UART/SPI/I2C/GPIO/... tabs) and is optional for the base-file check. Both targets: the component values (typed for now; Qualcomm's defaults can fill them later). Values, PDC offset, target and base file are kept in the browser, so a refresh keeps them. The folder itself has to be chosen again.
+- **Base files.** Choose the folder and the base file. The `#include` chain is followed and shown as a tree; an included file that is not in the folder is marked **file not found**. Names in your data that match no controller are matched by `core_base` address (Python); the AI is asked only for the rest. Nodes that have no data from you are listed (gap hints).
+- **Check and fix.** Wrong values are fixed in copies. For each item that is not found, you choose where it goes: the suggested file (the one that already holds related items), another linked file, or a new file created beside the base file and included from it. Nothing is added until you choose (`placement` in `POST /api/qnx-check`). On Linux files a different file gets an override block (`&label { interrupts-extended = ...; }`) and is only allowed if it is read after the controller's own file. After every run the result is read again and re-checked.
+- **Export.** Changed files, a zip in the same folder layout, the report and the diffs.
+
+### AI in the flow (all optional, switch "Use AI")
+
+The AI only reads, explains, proposes and warns. Python builds the facts and keeps an answer only after checking it. Every task also works with the AI off.
+
+| Task | What the AI does | What Python checks |
+|---|---|---|
+| Summary | Plain-language wording of the result | No number may appear that is not in the result |
+| Review of the changes | Concerns about the diff | Each concern needs a quote that occurs in the diff |
+| Gap hints | Which unused nodes look like peripherals | The label must exist and the quote must be its compatible string |
+| Name matching | Maps your name to a controller label | Address match first; the label must be on the list |
+| Datasheet text to values | Writes value lines from pasted text | Every number must occur in the pasted text; the lines go through the normal parser |
+| Placement tie-break | Picks among candidate files | The answer must be one of the options |
+
+Feature name `generic_draft` (already in `LLM_FEATURES`). Code: `app/dts_ai.py`, route `POST /api/dts-ai`. Test: `scripts/dts_ai_test.py` (a fake model, since the real one needs the Bosch gateway).
+
+**When the USB controller is in no linked file (Linux):** the check asks one question, which file it should go into (a linked file, or a new file included from the base). After you choose, it writes the controller, its PHY and the interrupts from your values only, then reads the result again to verify it. Compatible, clocks, resets and supplies are left as a comment for the platform to fill in.
+
+## Reference documents (Linux, USB first)
+
+Step 2 has one slot per component. Add the vendor's documents for it (PDF or text); each component only reads its own files. Documents stay in the server's memory, are never saved, and are forgotten on restart or when removed.
+
+- **Reading.** Python reads the regular tables (interrupt tables, memory map) with page and exact line (`ref_docs.py`). The page's own note about the interrupt offset is applied; a table without a note borrows the document's and is flagged.
+- **Search.** `ref_index.py` splits pages into chunks and ranks them (BM25, no service). `scripts/ref_index_eval.py` scores retrieval on any set of PDFs.
+- **AI (only when a table does not hold a value, and only when "Use AI" is on).** It rewrites the question into the document's words and reads the best passages. Python keeps the answer only if the quote occurs word for word in that passage and the address is written in the quote.
+- **Review by default.** A value that came from a document is analysed but never applied until you tick it in Check and fix. A missing interrupt from a document is never added, because the document does not say whether it is a GIC or a PDC interrupt. A value you change in step 2 is your own and is applied as before.
+- **Components** are entries in `components.py`; a new component needs its entry, its check, and its documents.
+- Addresses from documents are compared without a size (`core_base = 0x..., size=any`); sizes in memory maps are not reliable.
+- QNX does not use documents yet.
+
+**Testing the AI on your documents.** In step 2, "Test the AI on these documents" (needs "Use AI" on) asks the AI for the same facts Python reads exactly from the tables, without showing it Python's answer, and reports: table rows found, extra facts, anything invented on pages with no table, answers Python threw away, and base addresses found by search. Nothing from the documents is stored. Run it on your real model before relying on the AI parts.

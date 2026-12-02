@@ -27,7 +27,7 @@ outside the network. Put values in backend/.env (never in code, never in a zip -
     LLM_PROXY            http://host:port of the corporate proxy, if this machine cannot resolve the gateway's
                          name itself (browsers on such networks use a proxy script; Python cannot read one).
                          Basic-auth form http://user:pass@host:port works; NTLM/Kerberos proxies do not.
-    LLM_FEATURES         comma list of features allowed to call the LLM. Default: usb_advice,usb_propose,usb_suggest
+    LLM_FEATURES         comma list of features allowed to call the LLM. Default: usb_advice,usb_propose,usb_suggest,generic_draft,gpio_roles
                          (the flagged-pin explainer, which sends only signal names / mux options /
                          net traces). Others: chat, value_decoder, node_extractor - these send
                          workbook rows or DTS text, so they are off unless you enable them.
@@ -61,7 +61,7 @@ DEFAULTS = {
     "LLM_CHAT_PATH": "/openai/deployments/{deployment}/chat/completions",
     "LLM_KEY_HEADER": "genaiplatform-farm-subscription-key",
     "LLM_TIMEOUT": "30",
-    "LLM_FEATURES": "usb_advice,usb_propose,usb_suggest",
+    "LLM_FEATURES": "usb_advice,usb_propose,usb_suggest,generic_draft,gpio_roles",
 }
 
 usage_totals = {"calls": 0, "prompt_tokens": 0, "completion_tokens": 0}

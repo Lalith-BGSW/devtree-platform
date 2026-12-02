@@ -101,6 +101,9 @@ def main(argv=None):
     res = run(args)
     if res.report_text:
         print(res.report_text)
+    if getattr(args, "out_dir", None) and res.files:
+        for f in res.files:
+            print("Wrote: " + os.path.abspath(os.path.join(args.out_dir, f["name"])))
     return res.exit_code
 
 

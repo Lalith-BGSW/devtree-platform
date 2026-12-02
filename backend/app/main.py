@@ -47,6 +47,9 @@ import eth_dts_tool as _eth_tool          # Ethernet counterpart of the USB engi
 import spi_dts_tool as _spi_tool
 import generic_dts_tool as _generic_tool
 import gpio_dts_tool as _gpio_tool      # opt-in non-Qualcomm preview
+import display_dts_tool as _display_tool
+import profile_tool as _profile_tool
+import ai_review_tool as _review_tool   # display control pins + profile layer
 import uart_dts_tool as _uart_tool        # UART counterpart
 import i2c_dts_tool as _i2c_tool          # I2C counterpart
 import combined_dts_tool as _combined_tool   # USB + Ethernet + SPI merged
@@ -1041,6 +1044,118 @@ async def gpio_tool_generate(
         shutil.rmtree(d, ignore_errors=True)
 
 
+@app.post("/api/workbook/{workbook_id}/ai-review/run")
+def ai_review_run(workbook_id: str, project: str = Form(...), kind: str = Form(...), note: str = Form(""), use_ai: bool = Form(False), files_json: str = Form("")):
+    """AI review: the Python-generated file stays as it is; the AI proposes line edits to a COPY; Python accepts or refuses each edit."""
+    session = require(workbook_id)
+    if not session.excel_path:
+        raise HTTPException(409, "This workbook session has no stored file - upload it again.")
+    try:
+        files = None
+        if files_json.strip():
+            try:
+                files = json.loads(files_json)
+                if not isinstance(files, dict):
+                    raise ValueError("files must be an object name -> text")
+            except ValueError as e:
+                raise HTTPException(400, f"files_json: {e}")
+        return _review_tool.review(session.excel_path, project, kind, note.strip(), use_ai, files)
+    except SystemExit as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/workbook/{workbook_id}/ai-review/selftest")
+def ai_review_selftest(workbook_id: str, project: str = Form(...), kind: str = Form("")):
+    """Self-test: break one property in a copy of a real Python file and report whether the AI review catches it. Nothing is saved."""
+    session = require(workbook_id)
+    if not session.excel_path:
+        raise HTTPException(409, "This workbook session has no stored file - upload it again.")
+    try:
+        return _review_tool.self_test(session.excel_path, project, kind)
+    except SystemExit as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/workbook/{workbook_id}/profile/inspect")
+async def profile_inspect(workbook_id: str, project: str = Form(...), profile_json: str = Form(""), propose: bool = Form(False)):
+    """Workbook settings: columns, the profile in force, whether its rules fit this workbook's rows, and (optionally) an AI proposal."""
+    session = require(workbook_id)
+    if not session.excel_path:
+        raise HTTPException(409, "This workbook session has no stored file - upload it again.")
+    prof = None
+    if profile_json.strip():
+        try:
+            prof = json.loads(profile_json)
+            if not isinstance(prof, dict):
+                raise ValueError("a profile is a JSON object")
+        except ValueError as e:
+            raise HTTPException(400, f"profile JSON: {e}")
+    try:
+        return _profile_tool.inspect(session.excel_path, project, prof, propose)
+    except SystemExit as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/workbook/{workbook_id}/profile/save")
+async def profile_save(workbook_id: str, project: str = Form(...), profile_json: str = Form(...)):
+    """Confirm the profile for this project (saved under backend/data/profiles/, used by every tab)."""
+    require(workbook_id)
+    try:
+        prof = json.loads(profile_json)
+        if not isinstance(prof, dict):
+            raise ValueError("a profile is a JSON object")
+        return {"saved": _profile_tool.save(project, prof)}
+    except ValueError as e:
+        raise HTTPException(400, f"profile JSON: {e}")
+    except SystemExit as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/workbook/{workbook_id}/display-tool/generate")
+async def display_tool_generate(
+    workbook_id: str,
+    project: str = Form(...),
+    ai_check: bool = Form(False),
+    propose_profile: bool = Form(False),
+    use_proposal: bool = Form(False),
+    profile_json: str = Form(""),
+    save_profile: bool = Form(False),
+):
+    """Display control pins from the workbook already uploaded.  The profile (which names mean display / which role) is data: send an edited one in
+    profile_json, ask the AI to propose one, and save it (confirmed) with save_profile."""
+    session = require(workbook_id)
+    if not session.excel_path:
+        raise HTTPException(409, "This workbook session has no stored file (uploaded before this feature existed) - upload it again.")
+    prof = None
+    if profile_json.strip():
+        try:
+            prof = json.loads(profile_json)
+            if not isinstance(prof, dict):
+                raise ValueError("a profile is a JSON object")
+        except ValueError as e:
+            raise HTTPException(400, f"profile JSON: {e}")
+    d = _usb_temp_dir()
+    try:
+        ns = _UsbNS(excel=session.excel_path, project=project, list_projects=False, profile=None, profile_json=prof, propose_profile=propose_profile,
+                    use_proposal=use_proposal, ai_check=ai_check, out_dir=os.path.join(d, "files"))
+        res = _display_tool.run(ns)
+        saved = None
+        if save_profile and res.profile:
+            from app import profile as _prof
+            res.profile["confirmed"] = True
+            res.profile["name"] = _prof.slug(project) or "project"
+            saved = os.path.basename(_prof.save(res.profile, res.profile["name"]))
+        return {"overview": res.overview, "pins": res.pins, "dedicated": res.dedicated, "elsewhere": res.elsewhere, "left_out": res.left_out, "items": res.items,
+                "files": res.files, "verification": res.verification, "validation_problems": res.validation_problems, "report_text": res.report_text,
+                "ai_ledger": res.ai_ledger, "soc": res.soc, "profile": res.profile, "profile_check": res.profile_check,
+                "profile_proposal": ({k: v for k, v in res.profile_proposal.items() if k != "profile"} if res.profile_proposal else None), "profile_saved": saved,
+                "bundle_zip_b64": (base64.b64encode(dts_style.zip_bytes(res.files)).decode("ascii") if res.files else None)}
+    except SystemExit as e:
+        raise HTTPException(400, str(e))
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
 @app.get("/api/uart-tool/families")
 def uart_tool_families():
     from app import uart_generator
@@ -1192,6 +1307,221 @@ async def usb_tool_verify(
         raise HTTPException(400, str(e))
     finally:
         shutil.rmtree(d, ignore_errors=True)
+
+
+@app.post("/api/workbook/{workbook_id}/dts-check")
+async def dts_check_route(
+    workbook_id: str,
+    project: str = Form(...),
+    files: list[UploadFile] = File(...),
+    reference: list[UploadFile] = File(default_factory=list),
+):
+    """Looks across the files: pin states nothing references, references with no state, labels defined twice, and the workbook's
+    TLMM pins that no state claims. Reference files (BSP / board) only supply references and labels. Changes nothing."""
+    from app import dts_check as _dc
+    session = require(workbook_id)
+    if not session.excel_path:
+        raise HTTPException(409, "This workbook session has no stored file - upload it again.")
+    own, ref = {}, {}
+    for i, f in enumerate(files):
+        own[f.filename or f"file{i}"] = (await f.read()).decode("utf-8", "replace")
+    for i, f in enumerate(reference):
+        ref[f.filename or f"reference{i}"] = (await f.read()).decode("utf-8", "replace")
+    res = _dc.analyze(own, ref)
+    try:
+        _p, records, _soc = _usb_tool.load_records(session.excel_path, project)
+        _slug = _usb_tool.resolve_gen5_signal_slug(project, _soc, _p.columns)
+    except SystemExit as e:
+        raise HTTPException(400, str(e))
+    cov = _dc.coverage(records, _dc.claimed_pins(own, ref), ball_of=_usb_tool._ball_name,
+                       signal_of=lambda r: r.fields.get(_slug))
+    return {"report_text": _dc.markdown(res, cov),
+            "counts": {"unreferenced": len(res["unreferenced"]), "undefined": len(res["undefined"]), "duplicates": len(res["duplicates"]),
+                       "no_state": len(cov["gap"]), "claimed": cov["claimed"]},
+            "unreferenced": res["unreferenced"], "undefined": res["undefined"], "duplicates": res["duplicates"], "coverage": cov}
+
+
+@app.post("/api/qnx-pass")
+async def qnx_pass_route(payload: dict):
+    """QNX USB pass-through lines from values the user supplies (datasheet values are in neither the workbook nor the BSP)."""
+    from app import qnx_pass as _q
+    spec = payload.get("spec")
+    if not isinstance(spec, str) or not spec.strip():
+        raise HTTPException(400, "Give the values to pass through.")
+    off = payload.get("pdc_offset")
+    try:
+        off = int(str(off), 0) if off not in (None, "") else None
+    except ValueError:
+        raise HTTPException(400, "The PDC offset must be a number.")
+    return _q.run(spec, str(payload.get("guest") or "guest"), off)
+
+
+@app.post("/api/qnx-pass/extract")
+async def qnx_pass_extract(payload: dict):
+    """Reads USB controller values (core base, PHY base, interrupts) out of a Linux USB .dtsi into the editable value list."""
+    from app import qnx_pass as _q
+    text = payload.get("text")
+    if not isinstance(text, str) or not text.strip():
+        raise HTTPException(400, "Give the Linux USB .dtsi text.")
+    off = payload.get("pdc_offset")
+    try:
+        off = int(str(off), 0) if off not in (None, "") else None
+    except ValueError:
+        raise HTTPException(400, "The PDC offset must be a number.")
+    spec, notes = _q.extract_linux_usb(text, off)
+    return {"spec": spec, "notes": notes}
+
+
+async def _read_dts_upload(files):
+    from app import qnx_check as _c
+    if len(files) > 3000:
+        raise HTTPException(400, "Too many files (limit 3000). Upload only the folders that hold the DTS files.")
+    texts, total = {}, 0
+    for i, f in enumerate(files):
+        name = _c.safe_path(f.filename or "", i)
+        if not name.lower().endswith((".dts", ".dtsi", ".dtso", ".txt", ".cfg", ".conf")):
+            continue
+        raw = await f.read()
+        total += len(raw)
+        if total > 80 * 1024 * 1024:
+            raise HTTPException(400, "The files add up to more than 80 MB. Upload only the folders that hold the DTS files.")
+        texts[name] = raw.decode("utf-8", "replace")
+    if not texts:
+        raise HTTPException(400, "No .dts / .dtsi files found in the upload.")
+    return texts
+
+
+def _json_form(raw: str, what: str):
+    if not (raw or "").strip():
+        return None
+    try:
+        v = json.loads(raw)
+    except ValueError:
+        raise HTTPException(400, f"{what} must be JSON.")
+    if not isinstance(v, dict):
+        raise HTTPException(400, f"{what} must be a JSON object.")
+    return {str(k): str(x) for k, x in v.items()}
+
+
+@app.post("/api/qnx-check")
+async def qnx_check_route(
+    spec: str = Form(...),
+    files: list[UploadFile] = File(...),
+    pdc_offset: str = Form(""),
+    guest: str = Form("guest"),
+    accept: str = Form(""),
+    base: str = Form(""),
+    format: str = Form("qnx"),
+    placement: str = Form(""),
+    aliases: str = Form(""),
+    hold: str = Form(""),
+):
+    """Checks a folder of base DTS files against the user's values; fixes go to copies and are re-checked. Changes no uploaded file.
+    placement (JSON {item id: file | "NEW:name"}, may be {}): missing items are added only where the user said; without it the old automatic placement applies."""
+    from app import qnx_check as _c
+    texts = await _read_dts_upload(files)
+    try:
+        off = int(pdc_offset, 0) if pdc_offset.strip() else None
+    except ValueError:
+        raise HTTPException(400, "The PDC offset must be a number.")
+    base = base.replace("\\", "/").strip()
+    if base and base not in texts:
+        raise HTTPException(400, f"Base file '{base}' is not among the uploaded files.")
+    place, alias = _json_form(placement, "placement"), _json_form(aliases, "aliases")
+    acc = [a for a in accept.split(",") if a.strip()]
+    from app import linux_usb_check as _l
+    if format == "linux":
+        if not base:
+            raise HTTPException(400, "Choose the base file to start from.")
+        held = [h for h in hold.split(",") if h.strip()]
+        return _l.run_reviewed(texts, base, spec, off, place, alias, held)
+    if base:   # QNX files: only the base file and what it includes are checked
+        g = _l.graph(texts, base)
+        out = _c.run({k: texts[k] for k in g["order"]}, spec, off, acc, guest, place, base)
+        if out.get("ok"):
+            merged = {k: texts[k] for k in g["order"]}
+            merged.update({f["path"]: f["text"] for f in out["files"] if f["changed"]})
+            g2 = _l.graph(merged, base)
+            out["reached"], out["edges"], out["headers"] = g2["order"], g2["edges"], g2["headers"]
+            out["missing_includes"] = [{"file": m["file"], "include": m["include"]} for m in g["missing"]]
+        return out
+    return _c.run(texts, spec, off, acc, guest, place, base)
+
+
+@app.post("/api/ref/ingest")
+async def ref_ingest_route(component: str = Form(...), files: list[UploadFile] = File(...)):
+    """Keeps reference documents (PDF or text) in server memory for one component. Nothing is written to disk."""
+    from app import ref_flow as _r
+    out = []
+    for f in files:
+        try:
+            out.append(_r.ingest(f.filename or "document", await f.read(), component))
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        except RuntimeError as e:
+            raise HTTPException(500, str(e))
+    return {"docs": out}
+
+
+@app.post("/api/ref/read")
+async def ref_read_route(body: dict):
+    """Reads the component's values out of its documents, each with document, page and the exact line. body: {component, doc_ids, ai}"""
+    from app import ref_flow as _r
+    try:
+        return _r.read(str(body.get("component") or ""), [str(x) for x in body.get("doc_ids") or []], bool(body.get("ai", True)))
+    except KeyError as e:
+        raise HTTPException(409, str(e.args[0]))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/ref/search")
+async def ref_search_route(body: dict):
+    """The passages of the given documents that best match a question (what the AI is shown). body: {doc_ids, query, k}"""
+    from app import ref_flow as _r
+    try:
+        return {"results": _r.search([str(x) for x in body.get("doc_ids") or []], str(body.get("query") or ""), int(body.get("k") or 5))}
+    except KeyError as e:
+        raise HTTPException(409, str(e.args[0]))
+
+
+@app.post("/api/ref/ai-test")
+async def ref_ai_test_route(body: dict):
+    """Scores the AI on the given documents against Python's exact table reading (the answer key). body: {component, doc_ids}"""
+    from app import ref_flow as _r
+    try:
+        return _r.ai_test(str(body.get("component") or ""), [str(x) for x in body.get("doc_ids") or []])
+    except KeyError as e:
+        raise HTTPException(409, str(e.args[0]))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/ref/forget")
+async def ref_forget_route(body: dict):
+    from app import ref_flow as _r
+    _r.forget([str(x) for x in body.get("doc_ids") or []])
+    return {"ok": True}
+
+
+@app.post("/api/dts-tree")
+async def dts_tree_route(files: list[UploadFile] = File(...), base: str = Form(...)):
+    """What a base file reaches through #include (and which included files are not in the folder), before any data is checked."""
+    from app import linux_usb_check as _l
+    texts = await _read_dts_upload(files)
+    out = _l.tree(texts, base.replace("\\", "/").strip())
+    if not out.get("ok"):
+        raise HTTPException(400, out["message"])
+    return out
+
+
+@app.post("/api/dts-ai")
+async def dts_ai_route(body: dict):
+    """AI help for the base-DTS check (summary, review of the changes, gap hints, name matching, datasheet text to values, placement tie-break).
+    It only suggests: every answer is checked by Python first, and every task works with the AI off."""
+    from app import dts_ai as _a
+    task = str(body.get("task") or "")
+    return _a.run(task, body.get("payload") or {}, bool(body.get("ai", True)))
 
 
 # Hosting (opt-in): DEVTREE_FRONTEND_DIR=<path to frontend/dist> makes this one process serve the web app too. Unset = nothing changes.

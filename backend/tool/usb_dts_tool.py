@@ -36,6 +36,7 @@ from app.parsers.workbook_parser import parse_workbook, build_analysis
 from app.parsers.normalizer import normalize
 from app.parsers.dts_parser import parse_dts_nodes, _find_matching_brace
 from app.schema_registry import match_known_schema, confirm_new_schema
+from app import generic_fallback as _gf, spi_generator as _sg      # module level: used on several branches of run()
 from app.md_exporter import resolve_field_slugs
 from app.peripheral_extractor import resolve_gen5_signal_slug, _resolve_field_slugs_for_summary
 from app.generators.dts_generator import derive_pin_config, _first_pin_identifier, _to_dts_pin_name
@@ -247,6 +248,9 @@ def load_records(excel_path: str, project: str):
     parsed, records, soc_entity, project_entities, _sheets = _get_data(excel_path)
     if project not in project_entities:
         raise SystemExit(f"Project {project!r} not found. Projects in this workbook: {project_entities}")
+    # every tool reads its workbook here: this is also where the project's profile (editable wording / controller prefixes, backend/data/profiles) becomes active
+    from app import profile as _profile
+    _profile.activate(project, soc_entity)
     return parsed, [r for r in records if r.project == project], soc_entity
 
 
@@ -960,7 +964,7 @@ def _reference_template(soc):
     try:
         cfg = json.load(open(path, encoding="utf-8"))
     except (OSError, ValueError):
-        cfg = {"templates": [], "default": {"pattern": "regulator", "source": "the accepted Suzuki change (a different SoC)"}}
+        cfg = {"templates": [], "default": {"pattern": "regulator", "source": "the built-in default pattern (no reference template file found)"}}
     for t in cfg.get("templates", []):
         if str(t.get("soc", "")).strip().upper() == str(soc or "").strip().upper() and t.get("pattern") in ("controller", "regulator"):
             return {"pattern": t["pattern"], "source": t.get("source", "an accepted example"), "same_soc": True}
@@ -1579,6 +1583,20 @@ def run(args):
     if not out_text.strip():
         out_text = "/* nothing to generate */\n"
 
+    # pin states this run generated that no node references: stated in the file and in the report, never guessed
+    from app import dts_check as _dc
+    _sig = {}
+    for _r in records:
+        _n = gpio_num(_r)
+        if _n is not None:
+            _sig[f"gpio{int(_n)}"] = re.sub(r"\s+", " ", str(_r.fields.get(gen5_slug) or "")).strip()
+    unreferenced_states = _dc.unreferenced_new_states(dts_text, out_text)
+    if unreferenced_states:
+        out_text = out_text.rstrip("\n") + "\n\n" + _dc.unreferenced_comment(unreferenced_states, _sig)
+        notes.append(("review", f"{len(unreferenced_states)} generated pin state(s) are not referenced by any node ("
+                                + ", ".join(s["label"] for s in unreferenced_states)
+                                + ") - add each to the pinctrl-0 of the node that owns the pin, or delete it"))
+
     overlay_out = None
     if regulator_blocks or reg_consumer_blocks:
         reg_text, cons_text = "\n".join(regulator_blocks), "\n".join(reg_consumer_blocks)
@@ -1620,9 +1638,15 @@ def run(args):
             "USB rows use non-TLMM pin-controller settings (" + ", ".join(controllers) +
             "); they were excluded from &tlmm output because this tool has no confirmed DTS binding for that controller."
         )
+    # GPIO-like USB pins of a SoC family without TLMM numbers: an UNVERIFIED plain-GPIO preview (same tabs, same layout) - see app/generic_fallback.py
+    gen_usb, _unconf_left = None, len(cat["unconfirmed_tlmm"])
     if cat["unconfirmed_tlmm"]:
+        gen_usb = _gf.build_gpio([e["record"] for e in cat["unconfirmed_tlmm"]], args.project, _sg._gpio_of)
+        if gen_usb:
+            _unconf_left = len([e for e in cat["unconfirmed_tlmm"] if _sg._gpio_of(e["record"])[1] is not None])
+    if _unconf_left:
         problems.append(
-            f"{len(cat['unconfirmed_tlmm'])} GPIO-like USB pin(s) were not emitted: this workbook has no "
+            f"{_unconf_left} GPIO-like USB pin(s) were not emitted: this workbook has no "
             "register-setting data identifying their pin controller, so they are not known to be Qualcomm TLMM. "
             "They are listed in the report with their Excel values."
         )
@@ -1755,7 +1779,7 @@ def run(args):
     else:
         R.append("None.")
     if cat["unconfirmed_tlmm"]:
-        R.append("\n## GPIO-like pins whose pin controller is unconfirmed - not generated\n")
+        R.append("\n## GPIO-like pins whose pin controller is unconfirmed - " + ("UNVERIFIED preview generated as plain GPIO states" if gen_usb else "not generated") + "\n")
         R.append("Deliberately NOT in the PHY list above (that would hide real pins) and NOT emitted into `&tlmm` "
                  "(nothing in this workbook says these are Qualcomm TLMM pins - the pin-controller node, its "
                  "`pins = ...` naming and function names are that SoC's own). Their Excel values are kept here "
@@ -1808,6 +1832,7 @@ def run(args):
     # WHERE THE AI WAS USED IN THIS RUN: one row per AI feature with its real calls and tokens, built from the gateway's own counters.
     from app import llm_client as _llm
     _ai_ledger = []
+    _t3_draft = _t3_ledger = _t3_note = None
 
     def _snap():
         return dict(_llm.usage_totals)
@@ -2060,13 +2085,19 @@ def run(args):
                                  f"confirmed only for {CONFIRMED_LABEL}; state them as facts if this instance needs them.")
             if cat["unsupported_controller"] or cat["unconfirmed_tlmm"]:
                 _names = [_ball_name(e["record"]) for e in cat["unsupported_controller"] + cat["unconfirmed_tlmm"]]
-                _ctrls = sorted({m.group(1) for e in cat["unsupported_controller"]
-                                 for m in [re.match(r"([A-Za-z_]+?)_?\d", str(e.get("regsetting") or ""))] if m})
-                items.append(f"{len(_names)} GPIO-like pin(s) are on a pin controller this tool has no confirmed binding for"
-                             + (f" ({', '.join(_ctrls)})" if _ctrls else "") + ": " + ", ".join(_names[:8])
-                             + (f" and {len(_names) - 8} more" if len(_names) > 8 else "")
-                             + ". They are listed with their Excel values in the report and stay a manual item: nothing is generated for them "
-                               "until the tool supports that controller.")
+                if gen_usb and not cat["unsupported_controller"] and _unconf_left == 0:
+                    _bus = len(_names) - len(gen_usb["pins"])
+                    items.append(f"{len(gen_usb['pins'])} GPIO-like pin(s) of this SoC (no TLMM numbers) are written as an UNVERIFIED plain-GPIO preview"
+                                 + (f"; {_bus} more are bus pins (I2C/UART/SPI) written in their own tab" if _bus else "")
+                                 + ". The SoC's real pinctrl binding is still needed before any of it is used.")
+                else:
+                    _ctrls = sorted({m.group(1) for e in cat["unsupported_controller"]
+                                     for m in [re.match(r"([A-Za-z_]+?)_?\d", str(e.get("regsetting") or ""))] if m})
+                    items.append(f"{len(_names)} GPIO-like pin(s) are on a pin controller this tool has no confirmed binding for"
+                                 + (f" ({', '.join(_ctrls)})" if _ctrls else "") + ": " + ", ".join(_names[:8])
+                                 + (f" and {len(_names) - 8} more" if len(_names) > 8 else "")
+                                 + ". They are listed with their Excel values in the report and stay a manual item: nothing is generated for them "
+                                   "until the tool supports that controller.")
             if sheet_conflicts:
                 items.kind = "decision"
                 items.append(f"{len(sheet_conflicts)} signal(s) are placed differently by a USB-named sheet than by the Database sheet "
@@ -2202,6 +2233,31 @@ def run(args):
         _bundle = dts_style.build_bundle(_final, args.project, _styles)
         result.files = _bundle["files"]
         result.bundle_notes += _bundle["notes"]
+        _gen_only = False
+        if gen_usb:
+            _gfiles = _gf.make_files(gen_usb, args.project, "usb", "usb_dts_tool")
+            _gen_only = not result.files
+            _names = {f_["name"] for f_ in result.files}
+            for _g_ in _gfiles:
+                if _g_["name"] in _names:
+                    _g_["name"] = _g_["name"].replace("_usb_", "_usb_gpio_")
+            result.files = list(result.files) + _gfiles
+        # tier 3: nothing could be generated at all -> UNVERIFIED AI draft from the raw USB rows (never merged into Combined)
+        if not gen_usb and not result.files:
+            if any(getattr(args, a_, False) for a_ in ("ai_propose", "ai_suggest", "ai_advice")):
+                _b3 = dict(_llm.usage_totals)
+                _d3, _why3 = _gf.build_ai(records, args.project, "usb", soc_entity)
+                if _d3:
+                    _t3_draft = _d3
+                    result.files = _gf.make_files(_d3, args.project, "usb", "usb_dts_tool")
+                    _t3_ledger = {"feature": "generic_draft", "calls": _d3["usage"][0], "tokens": _d3["usage"][1], "status": "ran",
+                                  "effect": f"{len(_d3['pins'])} pin(s) drafted from raw USB rows, {len(_d3['problems'])} failed Python's check - UNVERIFIED"}
+                else:
+                    _t3_note = "No AI draft could be made: " + _why3
+            else:
+                _h3 = _gf.rows_hint(records, "usb")
+                if _h3:
+                    _t3_note = _h3
         if result.files:
             result.files_dir = getattr(args, "out_dir", None) or (os.path.splitext(out_path)[0] + "_files")
             os.makedirs(result.files_dir, exist_ok=True)
@@ -2209,7 +2265,7 @@ def run(args):
                 with open(os.path.join(result.files_dir, _f["name"]), "w", encoding="utf-8", newline="") as _fh:
                     _fh.write(_f["text"])
             _vt = "\n".join(f_["text"].replace("\r\n", "\n") for f_ in result.files)
-            result.bundle_verification = _verify_text(args, role_map, _vt)
+            result.bundle_verification = _gf.verify_gpio(result.files, [e["record"] for e in cat["unconfirmed_tlmm"]], _sg._gpio_of) if _gen_only else _verify_text(args, role_map, _vt)
             R.append("\n## Output files and format\n")
             R.append("| File | Role | Format it follows |")
             _prov = ("your template (accepted by your project)" if "pinmux" in _tmpl_roles else
@@ -2237,19 +2293,42 @@ def run(args):
             R.extend(f"- {_n}" for _n in result.bundle_notes)
 
     if any(getattr(args, a, None) for a in ("ai_advice", "ai_propose", "ai_suggest", "ai_draft", "docs")):
+        _gen_ai = _gen_rv = None
+        if gen_usb and (getattr(args, "ai_propose", False) or getattr(args, "ai_suggest", False) or getattr(args, "ai_advice", False)):
+            _b = dict(_llm.usage_totals)
+            _gen_ai = _gf.ai_help("usb", gen_usb["pins"], args.project, None)
+            _a = dict(_llm.usage_totals)
+            _ai_ledger.append({"feature": "generic_draft", "calls": _a["calls"] - _b["calls"],
+                               "tokens": (_a["prompt_tokens"] - _b["prompt_tokens"]) + (_a["completion_tokens"] - _b["completion_tokens"]),
+                               "status": "ran" if _gen_ai["status"] == "ok" else "not available: " + _gen_ai["note"],
+                               "effect": "wiring suggestion shown in the report only - nothing in the files was changed"})
+            _b = dict(_llm.usage_totals)
+            _gen_rv = _gf.ai_review(gen_usb["pins"], [e["record"] for e in cat["unconfirmed_tlmm"]], args.project, gen_usb["text"])
+            _a = dict(_llm.usage_totals)
+            _ai_ledger.append({"feature": "generic_review", "calls": _a["calls"] - _b["calls"],
+                               "tokens": (_a["prompt_tokens"] - _b["prompt_tokens"]) + (_a["completion_tokens"] - _b["completion_tokens"]),
+                               "status": "ran" if _gen_rv["status"] in ("ok", "none") else "not available: " + _gen_rv["note"],
+                               "effect": (f"{len(_gen_rv['findings'])} finding(s) quoted from the workbook, {_gen_rv['dropped']} dropped - " if _gen_rv["status"] == "ok" else "") + "nothing in the files was changed"})
+        if _t3_ledger:
+            _ai_ledger.append(_t3_ledger)
         _labels = [("usb_advice", "Explain flagged pins (USB, Explain mode)"),
                    ("usb_propose", "Complete the DTS from facts / documents / a draft (USB, Hybrid)"),
                    ("usb_suggest", "Suggest signal roles and audit missed pins (USB, Hybrid)"),
                    ("value_decoder", "Decode unknown cell values (generic generator)"),
                    ("node_extractor", "Read unrecognised DTS formats (DTS update)"),
                    ("usb_check", "Cross-check your workbook data for contradictions (USB, Hybrid)")]
+        if _t3_draft:
+            _labels.append(("generic_draft", "AI draft from raw USB rows (nothing could be mapped)"))
+        if gen_usb:
+            _labels.append(("generic_draft", "Wiring suggestion for a SoC without a pin table (USB, advice only)"))
+            _labels.append(("generic_review", "AI second opinion on the workbook data (SoC without a pin table)"))
         _cfg, _ran = _llm.config(), {r_["feature"]: r_ for r_ in _ai_ledger}
         _rows = []
         for _f, _label in _labels:
-            _on = _llm.is_configured() and {"usb_check": "usb_suggest"}.get(_f, _f) in _cfg["features"]
+            _on = _llm.is_configured() and {"usb_check": "usb_suggest", "generic_review": "generic_draft"}.get(_f, _f) in _cfg["features"]
             if _f in _ran:
                 _row = dict(_ran[_f])
-            elif _f.startswith("usb_"):      # usb_check is gated by the usb_suggest switch
+            elif _f.startswith("usb_") or _f in ("generic_draft", "generic_review"):      # usb_check is gated by the usb_suggest switch
                 _row = {"calls": 0, "tokens": 0, "status": "not requested in this run" if _on else "OFF - not in LLM_FEATURES", "effect": "-"}
             else:
                 _row = {"calls": 0, "tokens": 0, "effect": "-",
@@ -2257,6 +2336,10 @@ def run(args):
             _row.update(feature=_f, label=_label, switch="on" if _on else "off")
             _rows.append(_row)
         result.ai_ledger = _rows
+        if _gen_ai:
+            R.extend(_gf.ai_section("usb", _gen_ai))
+        if _gen_rv:
+            R.extend(_gf.review_section(_gen_rv))
         R.append("\n## Where the AI was used in this run\n")
         R.append("_Python generates and verifies every value; the AI never changes a verified line. This table is the real call count from the gateway._\n")
         R.append("| AI feature | Switch | What happened | Calls | Tokens | Effect on the DTS |")
@@ -2270,6 +2353,8 @@ def run(args):
         combined_text = build_combined(args.project, pattern or "unconfirmed", consumer_blocks + reg_consumer_blocks,
                                        state_labels_used, out_text, regulator_blocks, hub_state_labels,
                                        pattern_previews, len(cat["unsupported_controller"]))
+        if gen_usb:
+            combined_text = combined_text.rstrip() + "\n\n/* UNVERIFIED PREVIEW - plain GPIO pin states of a SoC without TLMM numbers (see the report) */\n" + gen_usb["text"]
         write_dts(args.combined, combined_text, dts_eol)
         print(f"Combined: {args.combined}")
         result.combined_path = args.combined
@@ -2313,8 +2398,35 @@ def run(args):
                       "needs_review": len(cat["needs_review"])}
     result.shared_pins = [{"pin": _ball_name(e["record"]), "signals": [x.strip() for x in e["shared"]], "owner": e.get("owner")} for e in cat["needs_review"] if e.get("shared")]
     result.validation_problems = problems
+    result.unreferenced_states = [{"label": s["label"], "pins": s["pins"]} for s in unreferenced_states]
     result.dtc_result = dtc_result
     result.overview = _build_overview(result, problems, len(cat["needs_review"]))
+    if gen_usb and result.overview.get("status") != "problems":
+        _n = len(gen_usb["pins"])
+        _bvv = result.bundle_verification or {"ok": 0}
+        _nc = len(gen_usb.get("controllers") or [])
+        result.overview["headline"] = (f"UNVERIFIED preview: {_n} USB GPIO pin(s) as pin states"
+                                       + (f" and {_nc} &usbN controller block(s) in the Qualcomm layout" if _nc else " (no controller block: no pin name carries a USB instance)")
+                                       + f"; workbook check passed ({_bvv['ok']} confirmed)")
+        result.overview["status"] = "needs_decisions"
+        result.overview["pin_states"] = _n
+        result.overview["open_decisions"] = result.overview.get("open_decisions", 0) + 1
+        result.overview["generic"] = True
+        for _pt in result.overview["parts"]:
+            if _pt["key"] == "pin_states":
+                _pf = next((f_ for f_ in result.files if f_["role"] == "pinmux" and "&pinctrl" in f_["text"]), None)
+                _pt.update(count=_n, file=_pf["name"] if _pf else None, text=gen_usb["text"], why_not=None,
+                           what="UNVERIFIED pinctrl states under &pinctrl (plain GPIO; the SoC's binding is not known)")
+    if _t3_draft:
+        result.overview["headline"] = f"UNVERIFIED AI DRAFT from the workbook's USB rows - {len(_t3_draft['problems'])} line(s) failed Python's check, nothing is verified"
+        result.overview["status"] = "needs_decisions"
+        result.overview["generic"] = True
+        result.overview["ai_draft"] = True
+    if _t3_note:
+        result.items_extra = [_t3_note]
+        result.overview.setdefault("notes", []).append(_t3_note)
+    if gen_usb:
+        result.summary["generic_gpio"] = len(gen_usb["pins"])
     if problems:
         print("VALIDATION PROBLEMS:", "; ".join(problems))
         result.exit_code = 2

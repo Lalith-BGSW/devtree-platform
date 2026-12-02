@@ -375,7 +375,7 @@ def generate(records, soc: str | None, project: str, enabled=None, include_pins=
     left_out.extend(cand_rows)
     if nopin:
         item("info", f"{len(nopin)} pin(s) without a TLMM GPIO number carry Ethernet wording (" + ", ".join(nopin[:6]) + (" ..." if len(nopin) > 6 else "") +
-             "): they are not TLMM pins (for example the safety island), so Linux has no pin state for them.")
+             "): they are not TLMM pins (another SoC family, or the safety island) and the workbook does not select an Ethernet function for them (for example a reference column mentions GMAC while the pin is set to plain GPIO), so no Ethernet pin state is generated.")
 
     # the consumer node: needed whenever anything Ethernet is selected - pin states, or an SGMII lane pair that has no pins at all
     over = []

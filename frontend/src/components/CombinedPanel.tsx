@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { combinedRun, downloadTextAsFile, genericPreviewRun } from "../api/client";
+import { FilePicker } from "./FilePicker";
+import { combinedRun, downloadTextAsFile, genericPreviewRun, copyText } from "../api/client";
 import type { CombinedToolResponse, GenericPreviewResponse } from "../types";
 
 interface Props {
@@ -125,7 +126,7 @@ export function CombinedPanel({ workbookId, project }: Props) {
         <div className="fold-body">
           <div className="form-grid">
             <Field label="Template files" hint="Your project's pinmux .dtsi or overlay .dts. Only the layout is copied.">
-              <input type="file" accept=".dts,.dtsi" multiple onChange={(e) => setTemplateFiles(Array.from(e.target.files ?? []))} />
+              <FilePicker files={templateFiles} onChange={setTemplateFiles} />
             </Field>
             <Field label="Vendor kernel source" hint="Raw-file URL of your vendor git mirror, used with the kernel version.">
               <input type="text" value={kernelBase} onChange={(e) => setKernelBase(e.target.value)} placeholder="e.g. https://git.example.com/raw/vendor-kernel" />
@@ -223,7 +224,7 @@ export function CombinedPanel({ workbookId, project }: Props) {
                   ))}
                   <span className="spacer" />
                   <span className="tab-actions">
-                    <button className="btn btn-small" onClick={() => { navigator.clipboard.writeText(active.text); setCopied(active.key); setTimeout(() => setCopied(null), 2000); }}>
+                    <button className="btn btn-small" onClick={async () => { if (!await copyText(active.text)) { setError("Copy failed. Select the text and press Ctrl+C, or download the file."); return; } setError(null); setCopied(active.key); setTimeout(() => setCopied(null), 2000); }}>
                       {copied === active.key ? "Copied" : "Copy"}
                     </button>
                     <button className="btn btn-small" onClick={() => downloadTextAsFile(active.file, active.text)}>Download</button>

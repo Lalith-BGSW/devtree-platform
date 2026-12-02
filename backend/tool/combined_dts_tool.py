@@ -145,9 +145,9 @@ def run(args) -> CombinedResult:
                     entry["decisions"].append(f"{sp['pin']} is ONE GPIO on {len(sp['signals'])} nets ({'; '.join(sp['signals'])}): its pin state is generated once; decide which node owns the GPIO (only one driver can claim it) and how the other depends on it.")
                 if sm.get("unconfirmed_controller"):
                     entry["notes"].append(f"{sm['unconfirmed_controller']} USB pin(s) have an unconfirmed controller - see the USB report")
-                if entry["status"] == "problems" and not r.files and sm.get("unsupported_controller"):
+                if entry["status"] == "problems" and not r.files and (sm.get("unsupported_controller") or sm.get("unconfirmed_controller")):
                     # the USB engine's only complaint is that the USB pins sit on a non-TLMM controller it has no binding for: that is a pin left out, not a broken file
-                    n = sm["unsupported_controller"]
+                    n = (sm.get("unsupported_controller") or 0) + (sm.get("unconfirmed_controller") or 0)
                     entry.update(status="needs_decisions", headline=f"{n} USB pin(s) are on a non-TLMM controller - no &tlmm pin state can be generated for them")
                     entry["decisions"].append(f"{n} USB pin(s) belong to a non-TLMM pin controller (for example the safety island): they need a node in that controller's own binding, which this tool has no confirmed form for - see the USB report")
                 if r.excluded_pins:

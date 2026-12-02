@@ -1,6 +1,9 @@
-import { useEffect, useState } from "react";
-import { i2cToolRun, downloadTextAsFile, aiStatus } from "../api/client";
-import type { AiStatus } from "../api/client";
+import { ResultViews } from "./ResultViews";
+import { FilePicker } from "./FilePicker";
+import { TrustBadge, trustOf } from "./Trust";
+import { useState } from "react";
+import { i2cToolRun, downloadTextAsFile, copyText } from "../api/client";
+import { useAi, AiNote } from "./AiContext";
 import type { I2cToolResponse } from "../types";
 
 interface Props {
@@ -29,17 +32,12 @@ export function I2cToolPanel({ workbookId, project }: Props) {
   const [templateFiles, setTemplateFiles] = useState<File[]>([]);
   const [includeText, setIncludeText] = useState("");
   const [excludeText, setExcludeText] = useState("");
-  const [useAi, setUseAi] = useState(false);
-  const [ai, setAi] = useState<AiStatus | null>(null);
+  const { on: aiOn } = useAi();
   const [running, setRunning] = useState(false);
   const [result, setResult] = useState<I2cToolResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [tab, setTab] = useState("");
   const [copied, setCopied] = useState<string | null>(null);
-
-  useEffect(() => {
-    aiStatus().then(setAi).catch(() => setAi(null));
-  }, []);
 
   const split = (t: string) => t.split(",").map((s) => s.trim()).filter(Boolean);
 
@@ -59,7 +57,7 @@ export function I2cToolPanel({ workbookId, project }: Props) {
     try {
       const r = await i2cToolRun(workbookId, {
         project, families: enabled, includePins: inc, excludePins: split(excludeText),
-        aiCheck: useAi && !!ai?.configured, kernel, kernelBase, templateFiles,
+        aiCheck: aiOn, kernel, kernelBase, templateFiles,
       });
       setResult(r);
       setTab("");
@@ -82,7 +80,7 @@ export function I2cToolPanel({ workbookId, project }: Props) {
     ? [
         ...result.files.map((f) => ({
           key: "f:" + f.name, label: f.name, text: f.text, file: f.name,
-          note: f.role === "pinmux" ? "Pin states under &tlmm. Deliverable file." : "The &i2cN nodes (one per I2C bus) that use those pin states. Deliverable file.",
+          note: f.role === "pinmux" ? (f.text.includes("&tlmm {") ? "Pin states under &tlmm. Deliverable file." : "Pin states under &pinctrl - UNVERIFIED preview, binding not confirmed. Deliverable file.") : "The &i2cN nodes (one per I2C bus) that use those pin states. Deliverable file.",
         })),
         { key: "report", label: "Report", text: result.report_text, file: "i2c_report.md", note: "Every pin, what was left out, and the independent check." },
       ].filter((t) => t.text && t.text.trim())
@@ -108,18 +106,10 @@ export function I2cToolPanel({ workbookId, project }: Props) {
         ))}
       </div>
 
+      <AiNote what="a corrected copy of the Python file appears next to it (the Python file is never edited), and an AI draft only if nothing is found but related rows exist." />
       <div className="form-grid" style={{ margin: "14px 0" }}>
         <Field label="Linux kernel version" hint="Sets the layout of the pin-state file. Leave empty for the default style.">
           <input type="text" value={kernel} onChange={(e) => setKernel(e.target.value)} placeholder="e.g. 6.6" style={{ maxWidth: 160 }} />
-        </Field>
-        <Field
-          label="AI data check"
-          hint={ai?.configured ? "The AI reads each pin's workbook cells for contradictions (it knows several nets on one SDA or SCL pin is a shared bus and normal). It never writes into the files." : "Not available: set LLM_API_KEY and LLM_DEPLOYMENT in backend/.env and restart the backend."}
-        >
-          <select value={useAi ? "on" : "off"} disabled={!ai?.configured} onChange={(e) => setUseAi(e.target.value === "on")}>
-            <option value="off">Off (no AI)</option>
-            <option value="on">On</option>
-          </select>
         </Field>
       </div>
 
@@ -128,7 +118,7 @@ export function I2cToolPanel({ workbookId, project }: Props) {
         <div className="fold-body">
           <div className="form-grid">
             <Field label="Template files" hint="Your project's pinmux .dtsi or overlay .dts. Only the layout is copied, never pins or names.">
-              <input type="file" accept=".dts,.dtsi" multiple onChange={(e) => setTemplateFiles(Array.from(e.target.files ?? []))} />
+              <FilePicker files={templateFiles} onChange={setTemplateFiles} />
             </Field>
             <Field label="Vendor kernel source" hint="Raw-file URL of your vendor git mirror, used with the kernel version.">
               <input type="text" value={kernelBase} onChange={(e) => setKernelBase(e.target.value)} placeholder="e.g. https://git.example.com/raw/vendor-kernel" />
@@ -153,6 +143,7 @@ export function I2cToolPanel({ workbookId, project }: Props) {
         <div style={{ marginTop: 36 }} aria-live="polite">
           <div className={`status ${tone}`}>
             <h3>{ov.headline}</h3>
+            <p><TrustBadge trust={trustOf(result.files)} /></p>
             <p>
               {ov.pin_states} pin state{ov.pin_states === 1 ? "" : "s"}
               {ov.left_out ? `, ${ov.left_out} left out` : ""}. Checked against the workbook{result.soc_known ? ` and the ${ov.soc_table} pin table` : ""}: {ov.verifier.ok} confirmed, {ov.verifier.wrong} wrong
@@ -227,6 +218,7 @@ export function I2cToolPanel({ workbookId, project }: Props) {
             </div>
           )}
 
+          <ResultViews workbookId={workbookId} project={project} kind="i2c" files={result.files}>
           {tabs.length > 0 && active && (
             <div style={{ marginBottom: 24 }}>
               <div className="btn-row" style={{ margin: "0 0 10px", justifyContent: "space-between" }}>
@@ -250,7 +242,7 @@ export function I2cToolPanel({ workbookId, project }: Props) {
                   ))}
                   <span className="spacer" />
                   <span className="tab-actions">
-                    <button className="btn btn-small" onClick={() => { navigator.clipboard.writeText(active.text); setCopied(active.key); setTimeout(() => setCopied(null), 2000); }}>
+                    <button className="btn btn-small" onClick={async () => { if (!await copyText(active.text)) { setError("Copy failed. Select the text and press Ctrl+C, or download the file."); return; } setError(null); setCopied(active.key); setTimeout(() => setCopied(null), 2000); }}>
                       {copied === active.key ? "Copied" : "Copy"}
                     </button>
                     <button className="btn btn-small" onClick={() => downloadTextAsFile(active.file, active.text)}>Download</button>
@@ -261,6 +253,7 @@ export function I2cToolPanel({ workbookId, project }: Props) {
               </div>
             </div>
           )}
+          </ResultViews>
 
           {result.left_out.length > 0 && (
             <details className="fold">
@@ -321,7 +314,7 @@ export function I2cToolPanel({ workbookId, project }: Props) {
               <dl className="kv">
                 <dt>Format</dt><dd>{result.files.length ? Array.from(new Set(result.files.map((f) => f.style_source))).join("; ") : "-"}</dd>
                 <dt>Checked</dt><dd>{v ? `${v.ok} confirmed, ${v.wrong.length} wrong, ${v.ambiguous.length} ambiguous, ${v.unverifiable.length} not checkable` : "-"}</dd>
-                <dt>AI</dt><dd>{ck ? `Read the workbook cells of ${ck.checked} pins; wrote none of these files.` : "Not used in this run."}</dd>
+                <dt>AI</dt><dd>{ck ? `Read the workbook cells of ${ck.checked} pins; wrote none of these files.` : (result.ai_ledger?.some((x) => x.calls > 0) ? "Wrote none of these files; advice only (see the table above)." : "Not used in this run.")}</dd>
                 {result.dtc_result && (<><dt>Compile check</dt><dd>{result.dtc_result}</dd></>)}
               </dl>
               {!!result.column_hits && Object.keys(result.column_hits).length > 0 && (

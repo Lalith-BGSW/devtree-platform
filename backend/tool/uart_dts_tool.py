@@ -107,9 +107,23 @@ def run(args) -> UartToolResult:
             raise SystemExit(f"pin {p!r}: expected GPIO_N")
     bw = not getattr(args, "no_board_wiring", False)
     g = eg.generate(records, soc, args.project, fams, inc, exc, board_wiring=bw)
+    # pins with no TLMM number (another SoC family): same tabs, same layout, but an UNVERIFIED preview - see app/generic_fallback.py
+    from app import generic_fallback as _gf
+    gen = None if g["pins"] else _gf.build(records, args.project, "uart", eg._gpio_of, "uart")
+    _t3info = ""
+    if gen is None and not g["pins"] and getattr(args, "ai_check", False):
+        gen, _t3info = _gf.build_ai(records, args.project, "uart", soc)
+    if gen:
+        g = gen
+    elif _t3info and not g["pins"]:
+        g["items"].append({"kind": "info", "text": "No draft could be made: " + _t3info})
+    elif not g["pins"] and not getattr(args, "ai_check", False):
+        _hint = _gf.rows_hint(records, "uart")
+        if _hint:
+            g["items"].append({"kind": "info", "text": _hint})
     res.soc, res.soc_known = soc, g["soc_known"]
     res.pins, res.left_out, res.counts, res.items = g["pins"], g["left_out"], g["counts"], g["items"]
-    if not g["soc_known"] and g["pins"]:
+    if not g["soc_known"] and g["pins"] and not gen:
         res.items.insert(0, {"kind": "decision", "text": f"No verified UART pin table exists for {soc or 'this SoC'}: the workbook's QUP name is used as the function and every pin is marked for review."})
     final = g["text"]
     res.text = final
@@ -117,8 +131,12 @@ def run(args) -> UartToolResult:
     res.validation_problems = problems
     styles, skipped, tmpl_roles = _styles_from(args, soc, res)
     if final:
-        bundle = dts_style.build_bundle(final, args.project, styles, generator="uart_dts_tool", peripheral="uart")
-        res.files = bundle["files"]
+        if gen:
+            bundle = {"notes": []}
+            res.files = _gf.make_files(gen, args.project, "uart", "uart_dts_tool")
+        else:
+            bundle = dts_style.build_bundle(final, args.project, styles, generator="uart_dts_tool", peripheral="uart")
+            res.files = bundle["files"]
         res.bundle_notes += bundle["notes"]
         if skipped:
             res.bundle_notes.append("template #include lines were NOT copied (SoC / project specific): " + "; ".join(skipped[:8]))
@@ -129,11 +147,11 @@ def run(args) -> UartToolResult:
                 with open(os.path.join(od, f["name"]), "w", encoding="utf-8", newline="") as fh:
                     fh.write(f["text"])
     written = "\n".join(f["text"].replace("\r\n", "\n") for f in res.files) if res.files else final
-    res.verification = eg.verify_text(written, records, soc, inc, exc, fams, board_wiring=bw)
+    res.verification = _gf.verify(res.files, records, "uart", eg._gpio_of) if gen else eg.verify_text(written, records, soc, inc, exc, fams, board_wiring=bw)
 
     # AI: the data check only. Findings are questions for a person; nothing in the files changes.
     from app import llm_client as _llm
-    if getattr(args, "ai_check", False):
+    if getattr(args, "ai_check", False) and not gen:
         from app import usb_ai_assist as ua
         before = dict(_llm.usage_totals)
         items = []
@@ -171,7 +189,35 @@ def run(args) -> UartToolResult:
     res.overview = {"status": status, "headline": head, "pin_states": len(res.pins), "left_out": len(res.left_out), "review_lines": review,
                     "open_decisions": decisions, "families": res.counts, "enabled": fams, "verifier": {k: (len(v[k]) if isinstance(v[k], list) else v[k]) for k in v},
                     "files": [f["name"] for f in res.files], "controller": ", ".join(g["controllers"]), "soc_table": g["soc_table"]}
+    if gen and gen.get("ai_draft"):
+        res.ai_ledger.append({"feature": "generic_draft", "label": "AI draft from workbook rows (format not mapped by the tool)", "switch": "On", "calls": gen["usage"][0], "tokens": gen["usage"][1], "status": "ran", "effect": "the draft is the output - unverified, Python-audited against the rows"})
+    if gen and not gen.get("ai_draft") and getattr(args, "ai_check", False):
+        from app import llm_client as _llm3
+        _b = dict(_llm3.usage_totals)
+        _h = _gf.ai_help("uart", gen["pins"], args.project, soc)
+        _a = dict(_llm3.usage_totals)
+        res.ai_ledger.append({"feature": "generic_draft", "label": "AI suggestion for a SoC without a pin table", "switch": "On", "calls": _a["calls"] - _b["calls"],
+                              "tokens": (_a["prompt_tokens"] - _b["prompt_tokens"]) + (_a["completion_tokens"] - _b["completion_tokens"]),
+                              "status": "ran" if _h["status"] == "ok" else "not available: " + _h["note"],
+                              "effect": "shown in the report only - nothing in the files was changed"})
+        res.generic_ai = _h
+        _b = dict(_llm3.usage_totals)
+        _rv = _gf.ai_review(gen["pins"], records, args.project, gen["text"])
+        _a = dict(_llm3.usage_totals)
+        res.ai_ledger.append({"feature": "generic_review", "label": "AI second opinion on the workbook data", "switch": "On", "calls": _a["calls"] - _b["calls"],
+                              "tokens": (_a["prompt_tokens"] - _b["prompt_tokens"]) + (_a["completion_tokens"] - _b["completion_tokens"]),
+                              "status": "ran" if _rv["status"] in ("ok", "none") else "not available: " + _rv["note"],
+                              "effect": (f"{len(_rv['findings'])} finding(s) quoted from the workbook, {_rv['dropped']} dropped - " if _rv["status"] == "ok" else "") + "nothing in the files was changed"})
+        res.generic_review = _rv
+    if gen and (status != "problems" or gen.get("ai_draft")):
+        status, head = _gf.headline(g, v, review)
+        res.overview.update(status=status, headline=head, generic=True)
+    res.generic = bool(gen)
     res.report_text = render_report(res, args)
+    if gen and getattr(res, "generic_ai", None):
+        res.report_text += "\n".join(_gf.ai_section("uart", res.generic_ai))
+    if gen and getattr(res, "generic_review", None):
+        res.report_text += "\n".join(_gf.review_section(res.generic_review))
     if status == "problems":
         res.exit_code = 2
     return res

@@ -26,7 +26,7 @@ check("QUP and non-bus rows are ignored", all(p["pin"].startswith("GPIO_A") for 
 check("every block is stamped unverified", g["text"].count("UNVERIFIED") >= 4 and "&pinctrl" in g["text"])
 check("pull-up read from the workbook", "bias-pull-up;" in g["text"] and "bias-disable;" in g["text"])
 check("UART swap vs Gen5 name flagged for review", g["text"].count("named from the other end") == 2)
-check("drive stays a comment, not a number", "drive-strength" not in g["text"] and "units unconfirmed" in g["text"])
+check("drive-strength is the workbook's x-number, flagged for unit review", "drive-strength = <4>;" in g["text"] and "confirm the unit" in g["text"])
 v = gp.check(g["text"], recs)
 check("checker agrees with the generated file", not v["wrong"] and v["ok"] == 6, v)
 bad = g["text"].replace('"GPIO_A19"', '"GPIO_A20"', 1)
