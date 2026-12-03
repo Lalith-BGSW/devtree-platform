@@ -16,7 +16,7 @@ MAX_CHARS = 14000
 
 def _why() -> str:
     return ("AI is switched off" if not _ENABLED else "AI is not configured (set LLM_API_KEY and LLM_DEPLOYMENT in backend/.env)" if not llm_client.is_configured()
-            else f"the '{FEATURE}' feature is not enabled in LLM_FEATURES")
+            else f"AI is unavailable: the '{FEATURE}' feature is not enabled in LLM_FEATURES")
 
 
 _ENABLED = True      # set per request: the person's "Use AI" switch
@@ -65,20 +65,26 @@ def _nums(s: str) -> set:
 # ---------------------------------------------------------------- 1. plain-language summary
 def py_summary(res: dict) -> str:
     sm, v = res.get("summary") or {}, res.get("verify") or {}
-    parts = [f"{sm.get('ok', 0)} item(s) already match your data"]
-    if sm.get("wrong"):
-        parts.append(f"{sm['wrong']} had a wrong value")
     items = res.get("items") or []
+    held = [i for i in items if i.get("held") or str(i.get("detail", "")).startswith("waiting for your OK")]
+    held_wrong = sum(1 for i in held if i.get("status") == "wrong")
+    held_missing = sum(1 for i in held if i.get("status") == "missing")
+    parts = [f"{sm.get('ok', 0)} item(s) already match your data"]
+    if sm.get("wrong", 0) - held_wrong > 0:
+        parts.append(f"{sm['wrong'] - held_wrong} had a wrong value")
     added = sum(1 for i in items if i.get("status") == "missing" and str(i.get("detail", "")).startswith("added"))
-    left = sm.get("missing", 0) - added
+    left = sm.get("missing", 0) - added - held_missing
     if added:
         parts.append(f"{added} item(s) were not in the files and have been added")
     if left > 0:
         parts.append(f"{left} not found and not added yet")
     if sm.get("decision"):
         parts.append(f"{sm['decision']} need your decision")
+    if held:
+        parts.append(f"{len(held)} change(s) from your documents are waiting for your OK and have not been applied")
     s = ", ".join(parts) + "."
-    s += " After the changes the files were read again: " + ("everything matches." if v.get("ok") else "not everything matches yet (" + ", ".join((v.get("pending") or [])[:6]) + ").")
+    what = "everything that was applied matches" if held else "everything matches"
+    s += " After the changes the files were read again: " + (what + "." if v.get("ok") else "not everything matches yet (" + ", ".join((v.get("pending") or [])[:6]) + ").")
     mi = res.get("missing_includes") or []
     if mi:
         s += " File not found: " + ", ".join(f"{m['include']} (from {m['file']})" for m in mi[:5]) + "."
@@ -234,13 +240,12 @@ def doc_facts(text: str, page) -> dict:
 
 
 def doc_pick(question: str, cands: list) -> dict:
-    """AI picks one numbered address candidate. Python reads the number and validates the line."""
+    """AI picks ONE numbered line. Python reads the number from the line itself and decides whether the line is acceptable."""
     if not cands:
         return {"status": "none", "note": "no candidate lines"}
     body = "\n".join(f"[{i}] {c.get('line', '')}" for i, c in enumerate(cands))
     data, note = _ask("Pick the ONE numbered line that is the register block of the controller itself that the question asks about (not a PHY, clock, "
-                      "or another controller). If no line is it, answer {\"pick\":null}. JSON only: {\"pick\":3}",
-                      f"QUESTION: {question}\n\nLINES:\n{body}", 100)
+                      "or another controller). If no line is it, answer {\"pick\":null}. JSON only: {\"pick\":3}", f"QUESTION: {question}\n\nLINES:\n{body}", 100)
     if not data:
         return {"status": "off" if _off(note) else "error", "note": note}
     if data.get("pick") is None:
@@ -316,10 +321,10 @@ def _run(task: str, payload: dict) -> dict:
         return match_names(payload.get("unmatched") or [], payload.get("candidates") or [])
     if task == "values":
         return values_from_text(str(payload.get("text") or ""))
-    if task == "doc_facts":
-        return doc_facts(str(payload.get("text") or ""), payload.get("page", "?"))
     if task == "doc_pick":
         return doc_pick(str(payload.get("question") or ""), list(payload.get("cands") or []))
+    if task == "doc_facts":
+        return doc_facts(str(payload.get("text") or ""), payload.get("page", "?"))
     if task == "doc_queries":
         return doc_queries(str(payload.get("question") or ""))
     if task == "doc_answer":

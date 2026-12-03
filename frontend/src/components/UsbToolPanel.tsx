@@ -5,7 +5,7 @@ import { useState } from "react";
 import { compareRuns, type RunSnapshot } from "../lib/compareRuns";
 import { RunComparison } from "./RunComparison";
 import type { ReactNode } from "react";
-import { usbToolRun, downloadTextAsFile, copyText } from "../api/client";
+import { usbToolRun, downloadTextAsFile } from "../api/client";
 import { useAi, AiNote } from "./AiContext";
 import type { UsbToolRunResponse } from "../types";
 
@@ -56,12 +56,8 @@ export function UsbToolPanel({ workbookId, project }: Props) {
     return text.split(",").map((s) => s.trim()).filter(Boolean);
   }
 
-  async function handleCopy(text: string, key: string) {
-    if (!await copyText(text)) {
-      setError("Copy failed. Select the text and press Ctrl+C, or download the file.");
-      return;
-    }
-    setError(null);
+  function handleCopy(text: string, key: string) {
+    navigator.clipboard.writeText(text);
     setCopiedKey(key);
     setTimeout(() => setCopiedKey(null), 2000);
   }
@@ -298,36 +294,36 @@ export function UsbToolPanel({ workbookId, project }: Props) {
               </select>
             </Field>
             <Field label="Output levels at boot" hint="The workbook has no real boot-level column.">
-              <select value={levelSource} onChange={(e) => setLevelSource(e.target.value)}>
-                <option value="convention">Convention: VBUS enables off, others left for review</option>
-                <option value="excel">Excel ResetValue (usually low on every pin)</option>
-                <option value="none">Leave every output level for review</option>
-              </select>
-            </Field>
-            <Field label="Shared VBUS-enable pins" hint="Comma-separated, for example GPIO_12.">
-              <input type="text" value={vbusPinText} onChange={(e) => setVbusPinText(e.target.value)} placeholder="GPIO_12" />
-            </Field>
-            <Field label="Signal roles" hint="For example SIGNAL_A=oc, SIGNAL_B=vbus.">
-              <input type="text" value={rolesText} onChange={(e) => setRolesText(e.target.value)} placeholder="SIGNAL_A=oc, SIGNAL_B=vbus" />
-            </Field>
+                <select value={levelSource} onChange={(e) => setLevelSource(e.target.value)}>
+                  <option value="convention">Convention: VBUS enables off, others left for review</option>
+                  <option value="excel">Excel ResetValue (usually low on every pin)</option>
+                  <option value="none">Leave every output level for review</option>
+                </select>
+              </Field>
+              <Field label="Shared VBUS-enable pins" hint="Comma-separated, for example GPIO_12.">
+                <input type="text" value={vbusPinText} onChange={(e) => setVbusPinText(e.target.value)} placeholder="GPIO_12" />
+              </Field>
+              <Field label="Signal roles" hint="For example SIGNAL_A=oc, SIGNAL_B=vbus.">
+                <input type="text" value={rolesText} onChange={(e) => setRolesText(e.target.value)} placeholder="SIGNAL_A=oc, SIGNAL_B=vbus" />
+              </Field>
             {templateFiles.length === 0 && (
               <Field label="Vendor kernel source" hint="Raw-file URL of your vendor git mirror, used with the kernel version. Empty means mainline Linux.">
                 <input type="text" value={kernelBase} onChange={(e) => setKernelBase(e.target.value)} placeholder="e.g. https://git.example.com/raw/vendor-kernel" />
               </Field>
             )}
             <Field label="Existing DTS to update" hint="Leave empty to generate from scratch.">
-              <input type="file" onChange={(e) => setDtsFile(e.target.files?.[0] ?? null)} />
-            </Field>
-            {pattern === "regulator" && (
-              <Field label="Overlay .dts" hint="Where the regulator and &usbN blocks go.">
-                <input type="file" onChange={(e) => setOverlayFile(e.target.files?.[0] ?? null)} />
+                <input type="file" onChange={(e) => setDtsFile(e.target.files?.[0] ?? null)} />
               </Field>
-            )}
-            {pattern === "regulator" && overlayFile && (
-              <Field label="Insert regulators after node">
-                <input type="text" value={insertAfter} onChange={(e) => setInsertAfter(e.target.value)} placeholder="e.g. emrst" />
-              </Field>
-            )}
+              {pattern === "regulator" && (
+                <Field label="Overlay .dts" hint="Where the regulator and &usbN blocks go.">
+                  <input type="file" onChange={(e) => setOverlayFile(e.target.files?.[0] ?? null)} />
+                </Field>
+              )}
+              {pattern === "regulator" && overlayFile && (
+                <Field label="Insert regulators after node">
+                  <input type="text" value={insertAfter} onChange={(e) => setInsertAfter(e.target.value)} placeholder="e.g. emrst" />
+                </Field>
+              )}
           </div>
           {aiOn && (
             <div>

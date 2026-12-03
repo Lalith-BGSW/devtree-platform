@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { FilePicker } from "./FilePicker";
-import { combinedRun, downloadTextAsFile, genericPreviewRun, copyText } from "../api/client";
+import { combinedRun, downloadTextAsFile, genericPreviewRun } from "../api/client";
 import type { CombinedToolResponse, GenericPreviewResponse } from "../types";
 
 interface Props {
@@ -224,7 +224,7 @@ export function CombinedPanel({ workbookId, project }: Props) {
                   ))}
                   <span className="spacer" />
                   <span className="tab-actions">
-                    <button className="btn btn-small" onClick={async () => { if (!await copyText(active.text)) { setError("Copy failed. Select the text and press Ctrl+C, or download the file."); return; } setError(null); setCopied(active.key); setTimeout(() => setCopied(null), 2000); }}>
+                    <button className="btn btn-small" onClick={() => { navigator.clipboard.writeText(active.text); setCopied(active.key); setTimeout(() => setCopied(null), 2000); }}>
                       {copied === active.key ? "Copied" : "Copy"}
                     </button>
                     <button className="btn btn-small" onClick={() => downloadTextAsFile(active.file, active.text)}>Download</button>

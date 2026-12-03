@@ -5,7 +5,7 @@ import os
 import tempfile
 import shutil
 
-from fastapi import FastAPI, UploadFile, File, Form, HTTPException
+from fastapi import Header, FastAPI, UploadFile, File, Form, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import PlainTextResponse, Response
 
@@ -1448,59 +1448,59 @@ async def qnx_check_route(
     return _c.run(texts, spec, off, acc, guest, place, base)
 
 
+def _ref_call(fn, *a):
+    """reference-document calls: unknown ids -> 409, bad input -> 400, too many AI runs at once -> 429"""
+    from app import ref_flow as _r
+    try:
+        return fn(*a)
+    except KeyError as e:
+        raise HTTPException(409, str(e.args[0]))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    except _r.Busy as e:
+        raise HTTPException(429, str(e))
+    except RuntimeError as e:
+        raise HTTPException(500, str(e))
+
+
 @app.post("/api/ref/ingest")
-async def ref_ingest_route(component: str = Form(...), files: list[UploadFile] = File(...)):
-    """Keeps reference documents (PDF or text) in server memory for one component. Nothing is written to disk."""
+async def ref_ingest_route(component: str = Form(...), files: list[UploadFile] = File(...), x_session: str = Header(default="")):
+    """Keeps reference documents (PDF or text) in server memory for one browser session and one component. Nothing is written to disk."""
+    from starlette.concurrency import run_in_threadpool
     from app import ref_flow as _r
     out = []
     for f in files:
-        try:
-            out.append(_r.ingest(f.filename or "document", await f.read(), component))
-        except ValueError as e:
-            raise HTTPException(400, str(e))
-        except RuntimeError as e:
-            raise HTTPException(500, str(e))
+        data = await f.read()
+        out.append(await run_in_threadpool(_ref_call, _r.ingest, f.filename or "document", data, component, x_session))
     return {"docs": out}
 
 
+# the routes below are plain functions on purpose: FastAPI runs them in its thread pool, so a slow AI call never stalls other users
 @app.post("/api/ref/read")
-async def ref_read_route(body: dict):
+def ref_read_route(body: dict, x_session: str = Header(default="")):
     """Reads the component's values out of its documents, each with document, page and the exact line. body: {component, doc_ids, ai}"""
     from app import ref_flow as _r
-    try:
-        return _r.read(str(body.get("component") or ""), [str(x) for x in body.get("doc_ids") or []], bool(body.get("ai", True)))
-    except KeyError as e:
-        raise HTTPException(409, str(e.args[0]))
-    except ValueError as e:
-        raise HTTPException(400, str(e))
+    return _ref_call(_r.read, str(body.get("component") or ""), [str(x) for x in body.get("doc_ids") or []], bool(body.get("ai", True)), x_session)
 
 
 @app.post("/api/ref/search")
-async def ref_search_route(body: dict):
+def ref_search_route(body: dict, x_session: str = Header(default="")):
     """The passages of the given documents that best match a question (what the AI is shown). body: {doc_ids, query, k}"""
     from app import ref_flow as _r
-    try:
-        return {"results": _r.search([str(x) for x in body.get("doc_ids") or []], str(body.get("query") or ""), int(body.get("k") or 5))}
-    except KeyError as e:
-        raise HTTPException(409, str(e.args[0]))
+    return {"results": _ref_call(_r.search, [str(x) for x in body.get("doc_ids") or []], str(body.get("query") or ""), int(body.get("k") or 5), x_session)}
 
 
 @app.post("/api/ref/ai-test")
-async def ref_ai_test_route(body: dict):
+def ref_ai_test_route(body: dict, x_session: str = Header(default="")):
     """Scores the AI on the given documents against Python's exact table reading (the answer key). body: {component, doc_ids}"""
     from app import ref_flow as _r
-    try:
-        return _r.ai_test(str(body.get("component") or ""), [str(x) for x in body.get("doc_ids") or []])
-    except KeyError as e:
-        raise HTTPException(409, str(e.args[0]))
-    except ValueError as e:
-        raise HTTPException(400, str(e))
+    return _ref_call(_r.ai_test, str(body.get("component") or ""), [str(x) for x in body.get("doc_ids") or []], x_session)
 
 
 @app.post("/api/ref/forget")
-async def ref_forget_route(body: dict):
+def ref_forget_route(body: dict, x_session: str = Header(default="")):
     from app import ref_flow as _r
-    _r.forget([str(x) for x in body.get("doc_ids") or []])
+    _r.forget([str(x) for x in body.get("doc_ids") or []], x_session)
     return {"ok": True}
 
 

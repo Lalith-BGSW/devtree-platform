@@ -2,7 +2,7 @@ import { ResultViews } from "./ResultViews";
 import { FilePicker } from "./FilePicker";
 import { TrustBadge, trustOf } from "./Trust";
 import { useState } from "react";
-import { i2cToolRun, downloadTextAsFile, copyText } from "../api/client";
+import { i2cToolRun, downloadTextAsFile } from "../api/client";
 import { useAi, AiNote } from "./AiContext";
 import type { I2cToolResponse } from "../types";
 
@@ -242,7 +242,7 @@ export function I2cToolPanel({ workbookId, project }: Props) {
                   ))}
                   <span className="spacer" />
                   <span className="tab-actions">
-                    <button className="btn btn-small" onClick={async () => { if (!await copyText(active.text)) { setError("Copy failed. Select the text and press Ctrl+C, or download the file."); return; } setError(null); setCopied(active.key); setTimeout(() => setCopied(null), 2000); }}>
+                    <button className="btn btn-small" onClick={() => { navigator.clipboard.writeText(active.text); setCopied(active.key); setTimeout(() => setCopied(null), 2000); }}>
                       {copied === active.key ? "Copied" : "Copy"}
                     </button>
                     <button className="btn btn-small" onClick={() => downloadTextAsFile(active.file, active.text)}>Download</button>

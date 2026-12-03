@@ -10,6 +10,7 @@ COMPONENTS = {
         "rename": {"irq": "dwc3"},       # the document's name -> the name the check uses
         "skip": ["sps"],                 # listed in the document but not a device-tree interrupt
         "address_question": "base address of the {ordinal} USB controller",
+        "address_terms": "memory map memory addresses base address register block",   # words a document uses for the page that lists addresses
     },
 }
 

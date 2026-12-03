@@ -8,15 +8,23 @@ _TOK = re.compile(r"[a-z0-9_@\-]+")
 _HEX = re.compile(r"0x0*([0-9a-f]+)", re.I)
 
 
+def _stem(w):
+    if len(w) > 4 and w.endswith("sses"):
+        return w[:-2]
+    if len(w) > 3 and w.endswith("s") and not w.endswith("ss"):
+        return w[:-1]
+    return w
+
+
 def tokens(text):
     """lowercase words; an identifier like pwr_event_irq also yields pwr, event, irq; 0x0A600000 -> a600000; ssusb@a600000 -> ssusb, a600000"""
     text = _HEX.sub(lambda m: m.group(1), text.lower())
     out = []
     for w in _TOK.findall(text):
-        out.append(w)
+        out.append(_stem(w))
         for p in re.split(r"[_@\-]", w):
             if p and p != w:
-                out.append(p)
+                out.append(_stem(p))
     return out
 
 

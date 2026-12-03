@@ -51,7 +51,7 @@ export function OverviewPanel({ workbookId, project, onOpen }: Props) {
     const out: Row[] = [];
     for (const n of NAMES) {            // one at a time: the server stays free for other requests between runs
       out.push(await probe(workbookId, project, n[0]));
-      setRows([...out, ...NAMES.slice(out.length).map((m) => ({ key: m[0], label: m[1], trust: null, pins: 0, note: "Checking..." } as Row))]);
+      setRows([...out, ...NAMES.slice(out.length).map((m) => ({ key: m[0], label: m[1], trust: null, pins: 0, note: "Checking…" } as Row))]);
     }
     setBusy(false);
   }

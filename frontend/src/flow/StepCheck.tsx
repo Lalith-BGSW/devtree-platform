@@ -4,7 +4,8 @@ import type { QnxCheckItem, QnxCheckResponse } from "../api/client";
 import { useAi } from "../components/AiContext";
 import { LinkedFilesTree } from "../components/LinkedFilesTree";
 import type { AiSummary, Choice, FlowCtx } from "./types";
-import { specValues } from "../lib/persist";
+import { specControllers, specValues } from "../lib/persist";
+import { chipMismatch, docSets } from "../lib/chips";
 
 const STATUS: Record<string, { label: string; color: string }> = {
   ok: { label: "OK", color: "var(--accent)" },
@@ -39,6 +40,15 @@ export function StepCheck({ c }: { c: FlowCtx }) {
   const ev = (id: string) => { const e = c.evidence[id]; return e && sv[id.toUpperCase()] === e.value ? e : undefined; };
   const docIds = Object.keys(c.evidence).filter((id) => ev(id));
   const holdFor = (ticked: string[]) => docIds.filter((id) => !ticked.includes(id));
+
+  // what the documents do not settle, shown next to the result
+  const conflicts = docIds.filter((id) => ev(id)?.conflict).map((id) => `${id}: ${ev(id)!.conflict}`);
+  const usedNames = new Set(docIds.map((id) => ev(id)!.doc));
+  const reached = c.tree?.reached ?? [];
+  const chipWarns = docSets(c.refDocs.filter((d) => usedNames.has(d.name))).map((x) => chipMismatch(x, reached)).filter((x): x is string => !!x);
+  const covered = new Set(specControllers(c.spec).map((x) => (c.aliases[x.name] ?? x.name).toUpperCase()));
+  const uncovered = format === "linux" && docIds.length > 0 ? (c.tree?.controllers ?? []).filter((k) => !covered.has(k.label.toUpperCase())) : [];
+  const docNotes = docIds.length > 0 ? c.refNotes : [];
 
   async function run(placement: Record<string, string>, accept: string[], ticked: string[] = apply) {
     setBusy(true); setError(null);
@@ -107,6 +117,20 @@ export function StepCheck({ c }: { c: FlowCtx }) {
             </div>
           )}
 
+          {(conflicts.length > 0 || chipWarns.length > 0 || docNotes.length > 0 || uncovered.length > 0) && (
+            <div className="flow-box" style={{ marginTop: 12 }}>
+              <strong>About your documents</strong>
+              {chipWarns.map((w, k) => <div key={"c" + k} className="validation-item warning"><span className="rule">check</span><span>{w}</span></div>)}
+              {conflicts.map((w, k) => <div key={"d" + k} className="validation-item warning"><span className="rule">differs</span><span>{w}</span></div>)}
+              {docNotes.map((w, k) => <div key={"n" + k} className="validation-item"><span className="rule">not in your documents</span><span>{w}</span></div>)}
+              {uncovered.length > 0 && (
+                <div className="validation-item"><span className="rule">not covered</span>
+                  <span>The base files also contain {uncovered.map((k) => k.label).join(", ")}, which your values do not mention, so {uncovered.length > 1 ? "they were" : "it was"} not checked. Add values for {uncovered.length > 1 ? "them" : "it"}, or ignore this if you do not need {uncovered.length > 1 ? "them" : "it"} checked.</span>
+                </div>
+              )}
+            </div>
+          )}
+
           <div style={{ overflowX: "auto", marginTop: 12 }}>
             <table className="data-table" style={{ width: "100%", fontSize: 13 }}>
               <thead><tr><th>Item</th><th>Your data</th><th>In the files</th><th>Result</th><th>File</th><th>Detail</th></tr></thead>
@@ -119,6 +143,7 @@ export function StepCheck({ c }: { c: FlowCtx }) {
                         <div className="muted small" style={{ overflowWrap: "anywhere" }}>
                           {ev(r.id)!.doc}, page {ev(r.id)!.page}: <span style={{ fontFamily: "monospace" }}>{ev(r.id)!.quote}</span>
                           {ev(r.id)!.review && <> (needs a look{ev(r.id)!.note ? `: ${ev(r.id)!.note}` : ""})</>}
+                          {ev(r.id)!.conflict && <div style={{ color: "var(--warn)" }}>The documents disagree: {ev(r.id)!.conflict}</div>}
                         </div>
                       )}
                     </td><td>{r.data}</td><td>{r.base}</td>

@@ -254,10 +254,9 @@ def _scoped_hits(lines, hits, pin):
             inside = [h for h in hits if a <= h <= b]
             if len(inside) == 1:
                 return inside
-            if len(inside) > 1:
-                return None
+                def apply_edits(text, edits, allowed_pins, blob, forbidden=(), rows=None):
+                    """-> (new_text, results).  Each result: {op, old, new, reason, accepted, why}.  Edits apply in order; a refused edit changes nothing."""
     return None
-
 
 def apply_edits(text, edits, allowed_pins, blob, forbidden=(), rows=None):
     """-> (new_text, results).  Each result: {op, old, new, reason, accepted, why}.  Edits apply in order; a refused edit changes nothing."""

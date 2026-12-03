@@ -1,28 +1,70 @@
 """Reference documents for a component: keep them in memory, read what Python can read from their tables, and for the rest search them
 (and, when AI is on, rewrite the question and read the best passages). Every value carries its document, page and the exact line.
 Documents are kept in memory only, never written to disk, and forgotten when the server restarts or when asked."""
-import hashlib, os, re, tempfile
+import hashlib, os, re, tempfile, threading, time
 
 from app import components as comp
 from app import dts_ai
-from app import llm_client
 from app import ref_docs as R
 from app import ref_index as X
 
-STORE = {}                      # doc id -> {name, component, pages, chunks}
+STORE = {}                      # session id -> {"seen": time, "docs": {doc id -> {name, component, pages, chunks}}}
 MAX_BYTES = 40 * 1024 * 1024
-MAX_DOCS = 12
+MAX_DOCS = 12                   # per component, per session
+SESSION_TTL = 4 * 3600          # a session's documents are dropped after this many idle seconds
+MAX_SESSIONS = 40
+DEFAULT_SID = "_"               # callers that pass no session (tests) share this one
+_LOCK = threading.RLock()
+_AI = threading.BoundedSemaphore(3)     # AI runs at the same time, all users together
+AI_WAIT = 60
 
 
-def ingest(name, data, component):
+class Busy(Exception):
+    pass
+
+
+def _clean_sid(sid):
+    sid = (sid or "").strip()
+    return sid[:64] if re.fullmatch(r"[A-Za-z0-9_\-]{8,64}", sid) else DEFAULT_SID
+
+
+def _space(sid, create=False):
+    """one session's private documents; idle sessions are dropped here, so nothing needs a background job"""
+    now = time.time()
+    with _LOCK:
+        for k in [k for k, v in STORE.items() if now - v["seen"] > SESSION_TTL]:
+            del STORE[k]
+        sp = STORE.get(sid)
+        if sp is None and create:
+            if len(STORE) >= MAX_SESSIONS:
+                del STORE[min(STORE, key=lambda k: STORE[k]["seen"])]
+            sp = STORE[sid] = {"seen": now, "docs": {}}
+        if sp is not None:
+            sp["seen"] = now
+        return sp["docs"] if sp is not None else {}
+
+
+class _ai_slot:
+    """at most a few AI runs at once; others wait a little, then are told to try again"""
+    def __enter__(self):
+        if not _AI.acquire(timeout=AI_WAIT):
+            raise Busy("Several AI runs are going on at the moment. Try again in a minute.")
+
+    def __exit__(self, *a):
+        _AI.release()
+
+
+def ingest(name, data, component, sid=DEFAULT_SID):
     if component not in comp.COMPONENTS:
         raise ValueError(f"Unknown component '{component}'.")
     if len(data) > MAX_BYTES:
         raise ValueError(f"{name} is larger than {MAX_BYTES // (1024 * 1024)} MB.")
-    if sum(1 for d in STORE.values() if d["component"] == component) >= MAX_DOCS:
+    sid = _clean_sid(sid)
+    docs = _space(sid, create=True)
+    if sum(1 for d in docs.values() if d["component"] == component) >= MAX_DOCS:
         raise ValueError(f"A component takes at most {MAX_DOCS} documents; remove one first.")
     did = hashlib.sha1(name.encode() + data).hexdigest()[:12]
-    if did not in STORE or STORE[did]["component"] != component:
+    if did not in docs or docs[did]["component"] != component:
         if name.lower().endswith(".pdf"):
             fd, path = tempfile.mkstemp(suffix=".pdf")
             try:
@@ -35,26 +77,42 @@ def ingest(name, data, component):
             pgs = R.pages(data.decode("utf-8", errors="replace"))
         if not "".join(pgs).strip():
             raise ValueError(f"{name} has no text to read (a scanned or image-only file).")
-        STORE[did] = {"name": name, "component": component, "pages": pgs, "chunks": X.chunk_pages(pgs, name)}
-    d = STORE[did]
+        docs[did] = {"name": name, "component": component, "pages": pgs, "chunks": X.chunk_pages(pgs, name)}
+    d = docs[did]
     return {"doc_id": did, "name": name, "component": component, "pages": len(d["pages"]), "chunks": len(d["chunks"]),
-            "tables": len(R.interrupt_tables(d["pages"])), "map_lines": len([e for e in R.memory_map(d["pages"])])}
+            "set": guess_set(name, d["pages"]), "tables": len(R.interrupt_tables(d["pages"])), "map_lines": len([e for e in R.memory_map(d["pages"])])}
 
 
-def forget(ids):
+_PART = re.compile(r"(?<![A-Za-z0-9])([A-Za-z]{1,4}\d{4,5}[A-Za-z]{0,2})(?![A-Za-z0-9])")
+
+
+def guess_set(name, pgs):
+    """the chip a document is about: the most frequent part-number-like word (letters + 4-5 digits) in its file name and first pages. A guess; the person can edit it."""
+    seen = {}
+    for w in _PART.findall(name):
+        seen[w.upper()] = seen.get(w.upper(), 0) + 3
+    for t in pgs[:6]:
+        for w in _PART.findall(t):
+            seen[w.upper()] = seen.get(w.upper(), 0) + 1
+    return max(seen, key=lambda k: (seen[k], len(k))) if seen else ""
+
+
+def forget(ids, sid=DEFAULT_SID):
+    docs = _space(_clean_sid(sid))
     for i in ids:
-        STORE.pop(i, None)
+        docs.pop(i, None)
 
 
-def _docs(ids):
-    miss = [i for i in ids if i not in STORE]
+def _docs(ids, sid=DEFAULT_SID):
+    docs = _space(_clean_sid(sid))
+    miss = [i for i in ids if i not in docs]
     if miss:
-        raise KeyError("Some documents are no longer on the server (it was restarted). Add them again.")
-    return [(i, STORE[i]) for i in ids]
+        raise KeyError("Some documents are no longer on the server (it was restarted, or they were idle for hours). Add them again.")
+    return [(i, docs[i]) for i in ids]
 
 
-def search(doc_ids, query, k=5):
-    ds = _docs(doc_ids)
+def search(doc_ids, query, k=5, sid=DEFAULT_SID):
+    ds = _docs(doc_ids, sid)
     idx = X.Index([c for _i, d in ds for c in d["chunks"]])
     return [{"doc": c["doc"], "page": c["page"], "score": c["score"], "text": c["text"]} for c in idx.search(query, k)]
 
@@ -68,7 +126,7 @@ _NODEA = re.compile(r"\b[\w\-]+@([0-9a-fA-F]{4,})\b")
 
 
 def _candidates(top):
-    """Lines from the shown passages that contain an address or node-address, with provenance."""
+    """every line of the shown passages that holds an address (0x... or name@address), with its document and page"""
     out, seen = [], set()
     for c in top:
         for ln in c["text"].splitlines():
@@ -90,11 +148,9 @@ def _addr_of(line):
 
 
 def _judge(line, cdef, o):
-    """Validate that the candidate is the requested controller's own block."""
+    """is this line the controller's own block, for this controller? -> (ok, why not)"""
     if not re.search(cdef["core_hint"], line, re.I):
-        if re.search(r"\b(?:phy|qusb|hsusb|hsphy)\b", line, re.I):
-            return False, "the line is a PHY, not the controller's own block"
-        return False, "the line is not the controller's own block"
+        return False, "the line is not the controller's own block (for example a PHY or another block)"
     so = comp.ordinal_of(line)
     if so is not None and so != o:
         return False, "the line belongs to a different controller"
@@ -103,12 +159,29 @@ def _judge(line, cdef, o):
     return True, ""
 
 
+def _node_addr(node):
+    m = re.search(r"@([0-9a-fA-F]+)$", node or "")
+    return int(m.group(1), 16) if m else None
+
+
+def _node_differs(got):
+    na = _node_addr(got.get("node"))
+    return na is not None and na != got["addr"]
+
+
+def _node_note(got):
+    if _node_differs(got):
+        return f"the document's own node name ({got['node']}) gives a different address than the table; check which is right"
+    return ""
+
+
 def _ai_address(ds, cdef, o, use_ai):
-    """Search candidates and let Python validate the AI-selected line and address."""
+    """search the documents for a controller's base address. With AI on: rewrite the question, collect the candidate lines of the best passages,
+    let the AI pick one, and let Python read the number and judge the line. -> (found or None, what was searched)"""
     q = cdef["address_question"].format(ordinal=comp.NAMES[o] if o < len(comp.NAMES) else str(o + 1))
     rec = {"question": q, "queries": [], "pages": [], "result": "not read"}
     got = None
-    qs = [q, " ".join(cdef["core_hint"].split("|")) + " address"]
+    qs = [q, " ".join(cdef["core_hint"].split("|")) + " address"] + ([cdef["address_terms"]] if cdef.get("address_terms") else [])     # the component's own block words, whatever the AI rewrites
     if use_ai:
         rw = dts_ai.run("doc_queries", {"question": q}, True)
         if rw.get("status") == "ok":
@@ -146,16 +219,19 @@ def _ai_address(ds, cdef, o, use_ai):
     return got, rec
 
 
-def ai_test(component, doc_ids):
+def ai_test(component, doc_ids, sid=DEFAULT_SID):
+    with _ai_slot():
+        return _ai_test(component, doc_ids, sid)
+
+
+def _ai_test(component, doc_ids, sid):
     """How good is the AI on these documents? Python's exact table reading is the answer key: the AI is asked for the same things without seeing it.
     Also checks that it invents nothing on pages without a table. Nothing from the documents is stored."""
     import time
     if component not in comp.COMPONENTS:
         raise ValueError(f"Unknown component '{component}'.")
-    if llm_client.get_client("generic_draft") is None:
-        return {"ok": False, "calls": 0, "note": "AI is off or not configured; no AI self-test was run"}
     cdef = comp.COMPONENTS[component]
-    ds = _docs(doc_ids)
+    ds = _docs(doc_ids, sid)
     t0, calls = time.time(), 0
     tables, quiet, addr = [], [], []
     for did, d in ds:
@@ -194,12 +270,19 @@ def ai_test(component, doc_ids):
                       "invented_on_quiet_pages": sum(len(q["invented"]) for q in quiet), "addresses_right": f"{sum(1 for a in addr if a['right'])} of {len(addr)}"}}
 
 
-def read(component, doc_ids, use_ai=True):
+def read(component, doc_ids, use_ai=True, sid=DEFAULT_SID):
+    if not use_ai:
+        return _read(component, doc_ids, use_ai, sid)
+    with _ai_slot():
+        return _read(component, doc_ids, use_ai, sid)
+
+
+def _read(component, doc_ids, use_ai, sid):
     """-> {spec, items, notes, searched}. items: one per value with doc, page, quote and how it was read ('table' or 'ai')."""
     if component not in comp.COMPONENTS:
         raise ValueError(f"Unknown component '{component}'.")
     cdef = comp.COMPONENTS[component]
-    ds = _docs(doc_ids)
+    ds = _docs(doc_ids, sid)
     items, notes, searched, byid = [], [], [], {}
     ctrl_seen = []
 
@@ -245,7 +328,7 @@ def read(component, doc_ids, use_ai=True):
         for did, d in ds:
             for e in R.memory_map(d["pages"]):
                 if hint.search(e["name"] + " " + e["node"]) and comp.ordinal_of(e["name"]) == o:
-                    got = {"addr": e["addr"], "doc": d["name"], "page": e["page"], "quote": e["line"], "source": "table"}
+                    got = {"addr": e["addr"], "doc": d["name"], "page": e["page"], "quote": e["line"], "source": "table", "node": e["node"]}
                     break
             if got:
                 break
@@ -254,10 +337,19 @@ def read(component, doc_ids, use_ai=True):
             searched.append(rec)
         if got:
             put({"id": f"{cname}.{cdef['core_key']}", "controller": cname, "key": cdef["core_key"], "kind": "loc", "value": got["addr"], "doc": got["doc"],
-                 "page": got["page"], "quote": got["quote"], "source": got["source"], "review": got["source"] == "ai", "note": "" if got["source"] == "table" else ("read by AI; the address is the node name's, check it against the figure on that page" if got.get("how") == "node" else "read by AI: it picked this line, and Python read the number from it")})
+                 "page": got["page"], "quote": got["quote"], "source": got["source"], "review": got["source"] == "ai" or _node_differs(got), "note": _node_note(got) if got["source"] == "table" else ("read by AI; the address is the node name's, check it against the figure on that page" if got.get("how") == "node" else "read by AI: it picked this line, and Python read the number from it")})
         else:
             notes.append(f"{cname}: the base address was not read from the documents; type it in your values.")
 
+    mapped = {}
+    for did, d in ds:
+        for e in R.memory_map(d["pages"]):
+            o = comp.ordinal_of(e["name"])
+            if o is not None and hint.search(e["name"] + " " + e["node"]) and o not in ctrl_seen and o not in mapped:
+                mapped[o] = (d["name"], e["page"])
+    for o in sorted(mapped):
+        notes.append(f"{cdef['prefix']}{o} is listed in the memory map of {mapped[o][0]} (page {mapped[o][1]}), but no interrupt table in the documents covers it, "
+                     "so nothing was read for it. Add the document that has its table, or type its values.")
     spec = []
     for o in sorted(ctrl_seen):
         cname = f"{cdef['prefix']}{o}"

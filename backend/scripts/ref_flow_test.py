@@ -179,5 +179,22 @@ check("self-test: with no AI it says so and scores nothing", t["ok"] is False an
 # ---- components: a new component is a new entry
 check("ordinal words are found in titles and names", C.ordinal_of("Secondary USB Controller Interrupts") == 1 and C.ordinal_of("USB3_PRI_DWC_USB3") == 0 and C.ordinal_of("Clocks") is None)
 
+# ---- the chip a document is about, node-name consistency, controllers the documents mention without values
+check("the chip name is guessed from the file name and first pages", F.guess_set("80-PF777-31_REV_D_SM8150_Linux_USB_Overview.pdf", ["SM8150 text SM8150"]) == "SM8150"
+      and F.guess_set("notes.txt", ["nothing like a part number here"]) == "")
+check("a document number such as PF777 is not taken for the chip", F.guess_set("80-PF777-31_REV_D_SM8150.pdf", [""]) == "SM8150")
+check("ingest returns the guessed chip", F.ingest("SA6155P_notes.txt", NOMAP.encode(), "USB")["set"] == "SA6155P")
+DIFF = "Memory map\n   0x0A600000   USB3_PRI_DWC_USB3   ssusb@a700000\n   0x0A800000   USB3_2ND_DWC_USB3   ssusb@a800000\n"
+d1 = F.ingest("diff.txt", (DIFF + "\f" + NOMAP).encode(), "USB")
+r = F.read("USB", [d1["doc_id"]], use_ai=False)
+a0 = [i for i in r["items"] if i["id"] == "USB0.core_base"][0]
+a1 = [i for i in r["items"] if i["id"] == "USB1.core_base"][0]
+check("a node name that disagrees with the table address is flagged for review", a0["review"] and "node name" in a0["note"] and not a1["review"], a0)
+ONLYMAP = "Memory map\n   0x0A600000   USB3_PRI_DWC_USB3   ssusb@a600000\n   0x0A800000   USB3_2ND_DWC_USB3   ssusb@a800000\n"
+ONLYTAB = ONLYMAP + "\f Primary USB Controller Interrupts\n pwr_event_irq   130   power\n\nNote: The listed interrupt numbers do not include the offset (offset of 32).\n"
+d2 = F.ingest("partial.txt", ONLYTAB.encode(), "USB")
+r = F.read("USB", [d2["doc_id"]], use_ai=False)
+check("a controller in the memory map without a table is reported as not covered", any("USB1 is listed in the memory map" in n and "nothing was read" in n for n in r["notes"]) and "[USB1]" not in r["spec"], r["notes"])
+
 print("\nref_flow tests:", "FAILED " + str(FAILS) if FAILS else "all passed")
 sys.exit(1 if FAILS else 0)

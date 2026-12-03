@@ -777,3 +777,18 @@ Step 2 has one slot per component. Add the vendor's documents for it (PDF or tex
 - QNX does not use documents yet.
 
 **Testing the AI on your documents.** In step 2, "Test the AI on these documents" (needs "Use AI" on) asks the AI for the same facts Python reads exactly from the tables, without showing it Python's answer, and reports: table rows found, extra facts, anything invented on pages with no table, answers Python threw away, and base addresses found by search. Nothing from the documents is stored. Run it on your real model before relying on the AI parts.
+
+### Several people at once (reference documents)
+
+- Each browser gets a random private id (`devtree.sid` in its local storage) sent as the `X-Session` header. Reference documents are kept in server memory **per session**: another person cannot read them, Remove only affects your own copy, and the limit of 12 documents per component is per session. Sessions idle for 4 hours are dropped (checked on every call, no background job); at most 40 sessions are kept. Calls without a session id share one default space (used by the tests).
+- The reference routes are plain functions, so FastAPI runs them in its thread pool and a slow AI call does not stall other users. At most 3 AI runs go at the same time across all users; a fourth waits up to 60 s and then gets "try again in a minute" (HTTP 429). Reading without AI is never held up.
+- Run with **one** uvicorn worker (as in the restart command): documents live in that process's memory. With several workers a person would randomly get "add them again".
+- On opening the app with saved work, a "Welcome back" bar offers "Continue where I left off" or "Start new". Start new clears the saved state and removes the documents from the server.
+
+### Document chips, notes and conflicts
+
+- Each document gets a **chip** (a guess: the most frequent part-number-like word, letters plus 4-5 digits, in the file name and first pages). It can be edited. Documents of different chips are never read together: a selector picks the chip to read.
+- A soft warning appears (Data step once the base files are chosen, and on the Check screen) when no base file path mentions the chip. It asks for a look; it does not block.
+- "About your documents" on the Check screen lists: chip warnings, values where two documents disagree, what the documents could not cover (for example a controller in the memory map without an interrupt table), and controllers in the base files that the values do not mention.
+- An address in the table that differs from the document's own node name (`name@address`) is flagged for review. When the AI picks an address line, only the number Python reads from the line is used.
+- The summary says how many changes are waiting for the person's OK, and that "everything that was applied" matches.

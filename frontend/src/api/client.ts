@@ -323,7 +323,7 @@ export async function qnxCheck(
   return handle<QnxCheckResponse>(res);
 }
 
-export interface RefDoc { doc_id: string; name: string; component: string; pages: number; chunks: number; tables: number; map_lines: number }
+export interface RefDoc { set?: string; doc_id: string; name: string; component: string; pages: number; chunks: number; tables: number; map_lines: number }
 export interface RefItem {
   id: string; controller: string; key: string; kind: "loc" | "intr"; value: number; doc: string; page: number; quote: string;
   source: "table" | "ai"; review: boolean; note?: string; conflict?: string;
@@ -334,15 +334,33 @@ export interface RefRead {
   docs: { doc_id: string; name: string }[];
 }
 
+/** A private id for this browser: the server keeps each person's reference documents apart by it, and drops them after hours of no use. */
+export function sessionId(): string {
+  const key = "devtree.sid";
+  try {
+    let v = window.localStorage.getItem(key);
+    if (!v || !/^[A-Za-z0-9_-]{8,64}$/.test(v)) {
+      const rnd = (window.crypto && "randomUUID" in window.crypto) ? window.crypto.randomUUID() : Array.from({ length: 4 }, () => Math.random().toString(36).slice(2)).join("");
+      v = rnd.slice(0, 64);
+      window.localStorage.setItem(key, v);
+    }
+    return v;
+  } catch {
+    return memorySid;
+  }
+}
+const memorySid = "m" + Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2);
+const sidHeader = (): Record<string, string> => ({ "X-Session": sessionId() });
+
 /** Reference documents (PDF or text) for one component. They stay in server memory only. */
 export async function refIngest(component: string, files: File[]): Promise<{ docs: RefDoc[] }> {
   const form = new FormData();
   form.append("component", component);
   files.forEach((f) => form.append("files", f, f.name));
-  return handle<{ docs: RefDoc[] }>(await fetch(`${BASE}/ref/ingest`, { method: "POST", body: form }));
+  return handle<{ docs: RefDoc[] }>(await fetch(`${BASE}/ref/ingest`, { method: "POST", body: form, headers: sidHeader() }));
 }
 export async function refRead(component: string, docIds: string[], ai: boolean): Promise<RefRead> {
-  return handle<RefRead>(await fetch(`${BASE}/ref/read`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ component, doc_ids: docIds, ai }) }));
+  return handle<RefRead>(await fetch(`${BASE}/ref/read`, { method: "POST", headers: { "Content-Type": "application/json", ...sidHeader() }, body: JSON.stringify({ component, doc_ids: docIds, ai }) }));
 }
 export interface RefAiTest {
   ok: boolean; note?: string; calls: number; seconds?: number;
@@ -351,11 +369,12 @@ export interface RefAiTest {
   address?: { controller: string; key: string; ai: string | null; right: boolean; result: string }[];
   score?: { rows_found: string; extra_on_table_pages: number; dropped_by_python: number; invented_on_quiet_pages: number; addresses_right: string };
 }
+/** How good is the AI on these documents? Python's exact table reading is the answer key. */
 export async function refAiTest(component: string, docIds: string[]): Promise<RefAiTest> {
-  return handle<RefAiTest>(await fetch(`${BASE}/ref/ai-test`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ component, doc_ids: docIds }) }));
+  return handle<RefAiTest>(await fetch(`${BASE}/ref/ai-test`, { method: "POST", headers: { "Content-Type": "application/json", ...sidHeader() }, body: JSON.stringify({ component, doc_ids: docIds }) }));
 }
 export async function refForget(docIds: string[]): Promise<void> {
-  await fetch(`${BASE}/ref/forget`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ doc_ids: docIds }) });
+  await fetch(`${BASE}/ref/forget`, { method: "POST", headers: { "Content-Type": "application/json", ...sidHeader() }, body: JSON.stringify({ doc_ids: docIds }) });
 }
 
 export interface DtsTree {

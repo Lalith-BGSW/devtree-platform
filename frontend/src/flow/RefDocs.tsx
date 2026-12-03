@@ -2,6 +2,7 @@ import { useState } from "react";
 import { refAiTest, refForget, refIngest, refRead } from "../api/client";
 import type { RefAiTest, RefRead } from "../api/client";
 import { useAi } from "../components/AiContext";
+import { chipMismatch, docSets, inSet } from "../lib/chips";
 import type { FlowCtx } from "./types";
 
 const COMPONENT = "USB";
@@ -13,7 +14,19 @@ export function RefDocs({ c }: { c: FlowCtx }) {
   const [err, setErr] = useState<string | null>(null);
   const [res, setRes] = useState<RefRead | null>(null);
   const [test, setTest] = useState<RefAiTest | null>(null);
-  const docs = c.refDocs.filter((d) => d.component === COMPONENT);
+  const all = c.refDocs.filter((d) => d.component === COMPONENT);
+  // documents are read one chip at a time, so values of two different chips are never mixed
+  const sets = docSets(all);
+  const [pick, setPick] = useState("");
+  const active = sets.find((x) => x.toLowerCase() === pick.toLowerCase()) ?? sets[0] ?? "";
+  const docs = sets.length > 1 ? all.filter((d) => inSet(d, active)) : all;
+  const files = c.tree?.reached ?? [];
+  const mismatch = sets.length ? chipMismatch(active, files) : null;
+
+  function rename(id: string, set: string) {
+    c.setRefDocs(c.refDocs.map((d) => (d.doc_id === id ? { ...d, set } : d)));
+    setRes(null);
+  }
 
   async function add(files: FileList | null) {
     if (!files || files.length === 0) return;
@@ -35,7 +48,7 @@ export function RefDocs({ c }: { c: FlowCtx }) {
 
   async function read() {
     setBusy(true); setErr(null);
-    try { setRes(await refRead(COMPONENT, docs.map((d) => d.doc_id), ai.on)); }
+    try { const r = await refRead(COMPONENT, docs.map((d) => d.doc_id), ai.on); setRes(r); c.setRefNotes(r.notes); }
     catch (e) { setErr(e instanceof Error ? e.message : "Reading the documents failed."); }
     finally { setBusy(false); }
   }
@@ -65,10 +78,16 @@ export function RefDocs({ c }: { c: FlowCtx }) {
       </p>
       <div className="cards" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))", gap: 10 }}>
         <div className="flow-box">
-          <strong>{COMPONENT}</strong> <span className="muted small">{docs.length ? `${docs.length} file(s)` : "no files yet"}</span>
-          {docs.map((d) => (
+          <strong>{COMPONENT}</strong> <span className="muted small">{all.length ? `${all.length} file(s)` : "no files yet"}</span>
+          {all.map((d) => (
             <div key={d.doc_id} className="small" style={{ display: "flex", justifyContent: "space-between", gap: 8, padding: "3px 0" }}>
-              <span style={{ overflowWrap: "anywhere" }}>{d.name} <span className="muted">({d.pages} pages, {d.tables} interrupt table(s))</span></span>
+              <span style={{ overflowWrap: "anywhere" }}>{d.name} <span className="muted">({d.pages} pages, {d.tables} interrupt table(s))</span>
+                <span style={{ display: "block" }}>
+                  <label className="muted small">Chip{" "}
+                    <input value={d.set ?? ""} placeholder="e.g. SM8150" size={10} aria-label={`Chip of ${d.name}`} onChange={(e) => rename(d.doc_id, e.target.value)} />
+                  </label>
+                </span>
+              </span>
               <button className="btn btn-small" onClick={() => remove(d.doc_id)} aria-label={`Remove ${d.name}`}>Remove</button>
             </div>
           ))}
@@ -82,6 +101,22 @@ export function RefDocs({ c }: { c: FlowCtx }) {
           <p className="muted small" style={{ margin: "6px 0 0" }}>UART, SPI, I2C and the rest get their own slot when their checks are added. Until then they use typed values.</p>
         </div>
       </div>
+
+      {sets.length > 1 && (
+        <div className="validation-item warning" style={{ alignItems: "center" }}>
+          <span className="rule">chips</span>
+          <span>
+            These documents are for different chips ({sets.join(", ")}). Values are read for one chip at a time, so they are not mixed.{" "}
+            <label>Read for{" "}
+              <select style={{ width: "auto" }} value={active} onChange={(e) => { setPick(e.target.value); setRes(null); }} aria-label="Chip to read values for">
+                {sets.map((x) => <option key={x} value={x}>{x}</option>)}
+              </select>
+            </label>
+          </span>
+        </div>
+      )}
+      {mismatch && <div className="validation-item warning"><span className="rule">check</span><span>{mismatch}</span></div>}
+      {!mismatch && sets.length > 0 && files.length === 0 && <p className="muted small">The chip is a guess from the file name and first pages; change it if it is wrong. Once the base files are chosen, it is compared with their names.</p>}
 
       <div className="btn-row">
         <button className="btn btn-primary" disabled={busy || docs.length === 0} onClick={read}>{busy ? "Reading…" : "Read values from these documents"}</button>

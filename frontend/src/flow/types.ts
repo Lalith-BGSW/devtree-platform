@@ -23,6 +23,7 @@ export interface FlowCtx {
   analysis: WorkbookAnalysis | null; setAnalysis: (a: WorkbookAnalysis | null) => void;
   projects: ProjectSummary[]; setProjects: (p: ProjectSummary[]) => void;
   refDocs: RefDoc[]; setRefDocs: (d: RefDoc[]) => void;                       // reference documents added for the component
+  refNotes: string[]; setRefNotes: (n: string[]) => void;   // what the last read of the documents could not cover
   evidence: Record<string, RefItem>; setEvidence: (e: Record<string, RefItem>) => void;   // item id -> where the value was read
   go: (step: number) => void;
 }

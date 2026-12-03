@@ -97,10 +97,12 @@ export function QnxPanel({ spec, setSpec, pdc, setPdc, guest, setGuest, mode = "
           <input type="text" value={pdc} onChange={(e) => setPdc(e.target.value)} placeholder="e.g. 512" style={{ maxWidth: 140 }} />
           <div className="muted small" style={{ marginTop: 4 }}>{valuesOnly ? "Needed only to compare a plain GIC number with a PDC pin." : 'Added to each "pdc N" on Generate.'}</div>
         </div>
-        {!valuesOnly && <div>
-          <div className="muted small" style={{ marginBottom: 4 }}>Guest name (file name)</div>
-          <input type="text" value={guest} onChange={(e) => setGuest(e.target.value)} placeholder="e.g. la" style={{ maxWidth: 140 }} />
-        </div>}
+        {!valuesOnly && (
+          <div>
+            <div className="muted small" style={{ marginBottom: 4 }}>Guest name (file name)</div>
+            <input type="text" value={guest} onChange={(e) => setGuest(e.target.value)} placeholder="e.g. la" style={{ maxWidth: 140 }} />
+          </div>
+        )}
       </div>
       {readName && <p className="muted small" style={{ margin: "0 0 6px" }}>Values read from {readName}. Check them, edit if needed, then generate.</p>}
       {notes.map((n, i) => (
@@ -121,9 +123,11 @@ export function QnxPanel({ spec, setSpec, pdc, setPdc, guest, setGuest, mode = "
       <p className="muted small" style={{ margin: "6px 0 0" }}>
         Two numbers on a line are a memory region (address, size; optional <code>host=0x…</code> and <code>perms=rwn</code>). One number is an interrupt; <code>pdc N</code> is a PDC interrupt (the offset below is added).
       </p>
-      {!valuesOnly && <div className="btn-row">
-        <button className="btn btn-primary" onClick={run} disabled={busy || !spec.trim()}>{busy ? "Generating…" : "Generate"}</button>
-      </div>}
+      {!valuesOnly && (
+        <div className="btn-row">
+          <button className="btn btn-primary" onClick={run} disabled={busy || !spec.trim()}>{busy ? "Generating…" : "Generate"}</button>
+        </div>
+      )}
 
       {!valuesOnly && res && (
         <div style={{ marginTop: 20 }} aria-live="polite">
